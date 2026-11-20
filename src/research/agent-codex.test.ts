@@ -19,6 +19,7 @@ function fakeCodex(events: object[], gate: { denied?: string[]; allowed?: number
     bin,
     `#!/bin/sh
 printf '%s\\n' "$@" > "${dir}/args"
+cat > "${dir}/stdin"
 ${(gate.denied ?? []).map((c) => `echo '${JSON.stringify({ tool: "Bash", command: c })}' >> "${rules}.denied"`).join("\n")}
 ${Array.from({ length: gate.allowed ?? 0 }, () => `echo 1 >> "${rules}.allowed"`).join("\n")}
 cat <<'EOF_EVENTS'
@@ -37,7 +38,8 @@ EOF_EVENTS
     tools: workerTools(),
   }
   const args = () => readFileSync(join(dir, "args"), "utf8").trimEnd().split("\n")
-  return { run, args, rules }
+  const stdin = () => readFileSync(join(dir, "stdin"), "utf8")
+  return { run, args, stdin, rules }
 }
 
 /** the args after this one, as the lines the fake wrote (the prompt has newlines of its own) */
@@ -66,7 +68,7 @@ test("a Codex turn reports its thread, what it said last, and the commands its g
 })
 
 test("a worker's turn: its gate as the hook, edits only in its directories, no sandbox to keep it from committing", async () => {
-  const { run, args, rules } = fakeCodex([started, done])
+  const { run, args, stdin, rules } = fakeCodex([started, done])
   await runAgent({ ...run, addDirs: ["/w", "/exp"] })
   const a = args()
   expect(a.slice(0, 2)).toEqual(["exec", "--json"])
@@ -82,27 +84,30 @@ test("a worker's turn: its gate as the hook, edits only in its directories, no s
     ...workerTools(),
     writable: [run.cwd, "/w", "/exp"],
   })
-  // no model: the user's Codex default; the prompt last, after --
+  // no model: the user's Codex default; the prompt on stdin (`-`), not an argument (E2BIG)
   expect(a).not.toContain("-m")
+  expect(a.at(-1)).toBe("-")
   // a worker is told it reads with its shell and edits with apply_patch, where it may
-  expect(after(a, "--")).toBe(`${READ_NOTE} ${EDIT_NOTE}\n\nhi`)
+  expect(stdin()).toBe(`${READ_NOTE} ${EDIT_NOTE}\n\nhi`)
 })
 
 test("a fork and a resume of a session, by id, on the config's model", async () => {
-  const { run, args } = fakeCodex([started, done])
+  const { run, args, stdin } = fakeCodex([started, done])
   await runAgent({ ...run, resume: "base", fork: true, model: "gpt-x" })
-  expect(after(args(), "fork")).toBe(`base\n--\n${READ_NOTE} ${EDIT_NOTE}\n\nhi`)
+  expect(after(args(), "fork")).toBe("base\n-")
+  expect(stdin()).toBe(`${READ_NOTE} ${EDIT_NOTE}\n\nhi`)
   expect(args()).toContain("gpt-x")
   await runAgent({ ...run, resume: "w1" })
-  expect(after(args(), "resume")).toBe(`w1\n--\n${READ_NOTE} ${EDIT_NOTE}\n\nhi`)
+  expect(after(args(), "resume")).toBe("w1\n-")
+  expect(stdin()).toBe(`${READ_NOTE} ${EDIT_NOTE}\n\nhi`)
 })
 
 test("a ghost has no shell and can't write; a read-only agent keeps the network for onyx research", async () => {
-  const { run, args } = fakeCodex([started, done])
+  const { run, args, stdin } = fakeCodex([started, done])
   await runAgent({ ...run, tools: NO_TOOLS })
   expect(args()).toContain(`sandbox_mode="read-only"`)
   // nothing to read with: told nothing about reading
-  expect(args().at(-1)).toBe("hi")
+  expect(stdin()).toBe("hi")
   expect(args().join(" ")).toContain("--disable shell_tool --disable unified_exec")
   await runAgent({ ...run, tools: readOnlyTools(["onyx research *"]) })
   expect(args()).toContain(`sandbox_mode="workspace-write"`)
@@ -110,7 +115,7 @@ test("a ghost has no shell and can't write; a read-only agent keeps the network 
   expect(args()).toContain(`sandbox_workspace_write.writable_roots=["/runs/r"]`)
   expect(args()).not.toContain("shell_tool")
   // it reads but doesn't edit: told nothing about apply_patch
-  expect(after(args(), "--")).toBe(`${READ_NOTE}\n\nhi`)
+  expect(stdin()).toBe(`${READ_NOTE}\n\nhi`)
 })
 
 test("a failed turn says why", async () => {
