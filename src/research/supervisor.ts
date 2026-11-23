@@ -493,17 +493,23 @@ export class Supervisor {
   private async closeQueue() {
     const b = this.run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }
     const queued = b.hypotheses.filter((h) => !this.state.workers[h.task]).map((h) => h.task)
-    if (queued.length) {
-      await this.onyx.cancelJobs(queued, "the run's time was up")
+    // only what the cancel ended: one a worker took meanwhile runs, and stays on the board
+    const cancelled = queued.length
+      ? (await this.onyx.cancelJobs(queued, "the run's time was up")).jobs
+          .filter((j) => j.state === "ended")
+          .map((j) => j.id)
+      : []
+    if (cancelled.length) {
       // off the board, so a resumed run proposes again rather than wait on them
       const now = this.run.read<Board>("board.json") ?? b
       this.run.write("board.json", {
         ...now,
-        hypotheses: now.hypotheses.filter((h) => !queued.includes(h.task)),
+        hypotheses: now.hypotheses.filter((h) => !cancelled.includes(h.task)),
       })
     }
+    const kept = queued.length - cancelled.length
     this.log(
-      `proposing is over: ${queued.length} queued hypotheses cancelled; letting what's running finish`
+      `proposing is over: ${cancelled.length} queued hypotheses cancelled${kept ? ` (${kept} more had already been taken, and run)` : ""}; letting what's running finish`
     )
   }
 
@@ -591,7 +597,11 @@ export class Supervisor {
             queued.map((w) => w.turnJob!),
             "the run is over"
           )
-          .then(() => {
+          .then((res) => {
+            const cancelled = res.jobs.filter((j) => j.state === "ended").length
+            this.log(
+              `the run is over: ${cancelled} of ${queued.length} queued later turns cancelled`
+            )
             // a resume (onyx research run --minutes) sends each again, as a new job
             for (const w of queued) {
               w.turnJob = null

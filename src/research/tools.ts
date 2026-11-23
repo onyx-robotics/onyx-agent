@@ -371,8 +371,21 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const b = board(e.run)
       const h = b.hypotheses.find((x) => x.id === args[0] || x.id.endsWith(args[0] ?? "-"))
       if (!h) throw new Usage(`no hypothesis ${args[0]}`)
-      await e.onyx.cancelJobs([h.task], "withdrawn by the variational operator")
+      const res = await e.onyx.cancelJobs([h.task], "withdrawn by the variational operator")
+      // only a task still waiting is withdrawn: one a worker has taken runs on (its first turn
+      // isn't stopped by a cancel), and one already over or not the run's to cancel stays as it is
+      const job = res.jobs.find((j) => j.id === h.task)
+      if (job?.state !== "ended")
+        return job
+          ? `not withdrawn: ${h.id} has already started (a worker took its task ${h.task}); it runs to its end`
+          : `not withdrawn: ${h.task}, the task of ${h.id}, isn't waiting in the queue any more`
       await e.onyx.setStatus(h.id, "abandoned")
+      // off the board, as the deadline's cancel does: it won't run, so it isn't queued
+      const now = board(e.run)
+      e.run.write("board.json", {
+        ...now,
+        hypotheses: now.hypotheses.filter((x) => x.task !== h.task),
+      })
       return `withdrawn ${h.id}`
     },
   },
