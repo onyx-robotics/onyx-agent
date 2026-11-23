@@ -72,6 +72,14 @@ function env(): Env {
 
 const board = (run: RunDir) => run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }
 
+/** A change to the board as it is now (another command may have changed it meanwhile). */
+const updateBoard = (run: RunDir, change: (b: Board) => void) =>
+  run.update<Board>("board.json", (b) => {
+    const now = b ?? { tracks: [], hypotheses: [] }
+    change(now)
+    return now
+  })
+
 /** An aspect's id by name: an existing one of the same name (or very near it), or a new one. */
 async function aspectId(onyx: OnyxClient, name: string, author: string): Promise<string> {
   const key = `aspect:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
@@ -257,8 +265,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           ],
           edges: [{ rel: "in_campaign", src: id, dst: s.campaign }],
         })
-        b.tracks.push({ id, name, why: o.why, status: "exploring", weight })
-        e.run.write("board.json", b)
+        updateBoard(e.run, (now) => {
+          now.tracks.push({ id, name, why: o.why!, status: "exploring", weight })
+        })
         return `track ${id}: ${name}`
       }
       if (verb === "set") {
@@ -274,7 +283,10 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         if (o.status) t.status = patch.status = o.status
         if (patch.props) await e.onyx.updateEntity(t.id, { props: patch.props })
         if (patch.status) await e.onyx.setStatus(t.id, patch.status)
-        e.run.write("board.json", b)
+        updateBoard(e.run, (now) => {
+          const there = now.tracks.find((x) => x.id === t.id)
+          if (there) Object.assign(there, { weight: t.weight, status: t.status })
+        })
         return `track ${t.id}: ${t.status}, weight ${t.weight}`
       }
       throw new Usage("track open | track set")
@@ -349,17 +361,18 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           createdBy: e.agent,
         },
       ])
-      b.hypotheses.push({
-        id,
-        title: o.title,
-        track: track.id,
-        task,
-        priority,
-        base,
-        at: Date.now(),
-        ...(o.measurement ? { measurement: true } : {}),
+      updateBoard(e.run, (now) => {
+        now.hypotheses.push({
+          id,
+          title: o.title!,
+          track: track.id,
+          task,
+          priority,
+          base,
+          at: Date.now(),
+          ...(o.measurement ? { measurement: true } : {}),
+        })
       })
-      e.run.write("board.json", b)
       return `${o.measurement ? "measurement " : ""}hypothesis ${id} queued (task ${task})`
     },
   },
