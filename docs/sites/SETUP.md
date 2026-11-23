@@ -88,7 +88,7 @@ It says what it does:
 onyx-site init
   created ~/.config/onyx-site/  (the site file's folder)
   created ~/.local/state/onyx-site/  (the state folder, mode 0700: the site's key, its journal, the jobs' folders)
-  wrote   ~/.config/onyx-site/site.toml  (onyx-app: https://dev.onyxresearch.ai; site name: "bench-pc")
+  wrote   ~/.config/onyx-site/site.toml  (onyx-app: https://app.onyxresearch.ai; site name: "bench-pc")
   no environment variables needed: onyx-site finds these by default
 next:
   1. uncomment one unit in ~/.config/onyx-site/site.toml, and give it your own id
@@ -199,7 +199,7 @@ It prints a link and a code:
 
 ```
 To approve this site-runner, an org admin opens:
-  https://app.onyx.dev/device?code=VNXQ-JPZD
+  https://app.onyxresearch.ai/device?code=VNXQ-JPZD
 and checks the code VNXQ-JPZD.
 Waiting for approval…
 ```
