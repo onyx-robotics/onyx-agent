@@ -72,17 +72,56 @@ function env(): Env {
 
 const board = (run: RunDir) => run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }
 
-/** An aspect's id by name: an existing one of the same name (or very near it), or a new one. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The ids this run knows: its board's hypotheses and tracks, and its experiments. */
+function runIds(run: RunDir, b: Board): string[] {
+  const s = run.state()
+  return [
+    ...b.hypotheses.map((h) => h.id),
+    ...b.tracks.map((t) => t.id),
+    ...Object.keys(s.results ?? {}),
+    ...Object.values(s.workers ?? {}).flatMap((w) => [
+      ...w.experiments,
+      ...(run.read<string[]>(`workers/${w.task}/pending.json`) ?? []),
+    ]),
+  ]
+}
+
+/**
+ * An id as an agent gives it, the way `--track` and `withdraw` take one: whole (anything in the
+ * graph), or the end of one of `known`. What doesn't resolve is a usage error naming the flag,
+ * not an ingest's unknown ref.
+ */
+function resolveRef(known: string[], ref: string, flag: string, what: string): string {
+  if (UUID.test(ref)) return ref
+  const hits = [...new Set(known.filter((id) => id.endsWith(ref)))]
+  if (hits.length === 1) return hits[0]!
+  throw new Usage(
+    hits.length
+      ? `${flag} ${ref}: the end of ${hits.length} ids (${hits.join(", ")}): give more of it`
+      : `${flag} ${ref}: no ${what} of this run's id ends with it: give its full id`
+  )
+}
+
+/** A change to the board as it is now (another command may have changed it meanwhile). */
+const updateBoard = (run: RunDir, change: (b: Board) => void) =>
+  run.update<Board>("board.json", (b) => {
+    const now = b ?? { tracks: [], hypotheses: [] }
+    change(now)
+    return now
+  })
+
+/**
+ * An aspect is the same aspect by its name, normalized (case, spaces and punctuation aside), never
+ * by its embedding: gte-small scores unrelated short names about 0.8 against each other
+ * (docs/knowledge-graph.md), so "Algorithm choice" came out a duplicate of "Sieve memory layout".
+ */
+const aspectKey = (name: string) => `aspect:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
+
+/** An aspect's id by name: the one of the same name, or a new one. */
 async function aspectId(onyx: OnyxClient, name: string, author: string): Promise<string> {
-  const key = `aspect:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
-  try {
-    return (await onyx.resolve({ system: SOURCE, key })).id
-  } catch {
-    const near = await onyx.related({ q: name, types: ["topic"], limit: 1, expand: false })
-    const hit = near.results[0]
-    if (hit && (hit.similarity ?? 0) >= 0.85) return hit.item.id
-    return upsert(onyx, key, { type: "topic", name, createdBy: author })
-  }
+  return upsert(onyx, aspectKey(name), { type: "topic", name, createdBy: author })
 }
 
 function formatResult(r: KgResult): string {
@@ -200,10 +239,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const [name, description] = args
       if (!name) throw new Usage("aspect needs a name")
       const e = env()
-      const key = `aspect:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
-      const near = await e.onyx.related({ q: name, types: ["topic"], limit: 3, expand: false })
-      const dup = near.results.find((r) => (r.similarity ?? 0) >= 0.85)
-      if (dup) return `exists: ${dup.item.id} "${dup.item.name}" (use it)`
+      const key = aspectKey(name)
+      const there = await e.onyx.resolve({ system: SOURCE, key }).catch(() => null)
+      if (there) return `exists: ${there.id} "${name}" (use it)`
       const id = await upsert(e.onyx, key, {
         type: "topic",
         name,
@@ -257,8 +295,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           ],
           edges: [{ rel: "in_campaign", src: id, dst: s.campaign }],
         })
-        b.tracks.push({ id, name, why: o.why, status: "exploring", weight })
-        e.run.write("board.json", b)
+        updateBoard(e.run, (now) => {
+          now.tracks.push({ id, name, why: o.why!, status: "exploring", weight })
+        })
         return `track ${id}: ${name}`
       }
       if (verb === "set") {
@@ -274,7 +313,10 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         if (o.status) t.status = patch.status = o.status
         if (patch.props) await e.onyx.updateEntity(t.id, { props: patch.props })
         if (patch.status) await e.onyx.setStatus(t.id, patch.status)
-        e.run.write("board.json", b)
+        updateBoard(e.run, (now) => {
+          const there = now.tracks.find((x) => x.id === t.id)
+          if (there) Object.assign(there, { weight: t.weight, status: t.status })
+        })
         return `track ${t.id}: ${t.status}, weight ${t.weight}`
       }
       throw new Usage("track open | track set")
@@ -308,12 +350,24 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const task = e.onyx.newId()
       const priority = Math.round(Number(o.priority ?? 0))
       const base = o.base ?? null
+      const known = runIds(e.run, b)
+      const informedBy = list(o["informed-by"]).map((x) =>
+        resolveRef(known, x, "--informed-by", "hypothesis, track or experiment")
+      )
+      const reworks = o.reworks
+        ? resolveRef(
+            b.hypotheses.map((h) => h.id),
+            o.reworks,
+            "--reworks",
+            "hypothesis"
+          )
+        : null
       const edges = [
         { rel: "in_track", src: id, dst: track.id },
         // and its run, so the campaign's plot (onyx research plot) finds its experiments
         { rel: "in_campaign", src: id, dst: e.run.state().campaign },
-        ...list(o["informed-by"]).map((x) => ({ rel: "informed_by", src: id, dst: x })),
-        ...(o.reworks ? [{ rel: "reworks", src: id, dst: o.reworks }] : []),
+        ...informedBy.map((x) => ({ rel: "informed_by", src: id, dst: x })),
+        ...(reworks ? [{ rel: "reworks", src: id, dst: reworks }] : []),
       ]
       for (const name of list(o.about))
         edges.push({ rel: "about", src: id, dst: await aspectId(e.onyx, name, e.agent) })
@@ -349,17 +403,18 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           createdBy: e.agent,
         },
       ])
-      b.hypotheses.push({
-        id,
-        title: o.title,
-        track: track.id,
-        task,
-        priority,
-        base,
-        at: Date.now(),
-        ...(o.measurement ? { measurement: true } : {}),
+      updateBoard(e.run, (now) => {
+        now.hypotheses.push({
+          id,
+          title: o.title!,
+          track: track.id,
+          task,
+          priority,
+          base,
+          at: Date.now(),
+          ...(o.measurement ? { measurement: true } : {}),
+        })
       })
-      e.run.write("board.json", b)
       return `${o.measurement ? "measurement " : ""}hypothesis ${id} queued (task ${task})`
     },
   },
@@ -381,10 +436,8 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           : `not withdrawn: ${h.task}, the task of ${h.id}, isn't waiting in the queue any more`
       await e.onyx.setStatus(h.id, "abandoned")
       // off the board, as the deadline's cancel does: it won't run, so it isn't queued
-      const now = board(e.run)
-      e.run.write("board.json", {
-        ...now,
-        hypotheses: now.hypotheses.filter((x) => x.task !== h.task),
+      updateBoard(e.run, (now) => {
+        now.hypotheses = now.hypotheses.filter((x) => x.task !== h.task)
       })
       return `withdrawn ${h.id}`
     },
@@ -580,6 +633,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           return `Similar insights are already in the graph:\n${similar.map(formatResult).join("\n")}\n\nDecide how yours relates to each (supports, contradicts, refines, supersedes; or none), then run the same command again with --checked and a --rel <relation>:<id>[:confidence] for each that relates.`
       }
       const id = e.onyx.newId()
+      const known = runIds(e.run, board(e.run))
+      const ref = (x: string, flag: string) =>
+        resolveRef(known, x, flag, "hypothesis, track or experiment")
       const rels = (o.rel ?? []).map((r) => {
         const [rel, dst, conf] = r.split(":")
         if (!rel || !dst || !["supports", "contradicts", "refines", "supersedes"].includes(rel))
@@ -587,14 +643,18 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         return {
           rel,
           src: id,
-          dst,
+          dst: ref(dst, "--rel"),
           assertion: "inferred" as const,
           ...(conf ? { confidence: Number(conf) } : {}),
         }
       })
       const edges = [
-        ...list(o.from).map((x) => ({ rel: "generated_by", src: id, dst: x })),
-        ...list(o["informed-by"]).map((x) => ({ rel: "informed_by", src: id, dst: x })),
+        ...list(o.from).map((x) => ({ rel: "generated_by", src: id, dst: ref(x, "--from") })),
+        ...list(o["informed-by"]).map((x) => ({
+          rel: "informed_by",
+          src: id,
+          dst: ref(x, "--informed-by"),
+        })),
         ...rels,
       ]
       for (const name of list(o.about))

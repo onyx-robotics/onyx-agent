@@ -501,11 +501,10 @@ export class Supervisor {
       : []
     if (cancelled.length) {
       // off the board, so a resumed run proposes again rather than wait on them
-      const now = this.run.read<Board>("board.json") ?? b
-      this.run.write("board.json", {
-        ...now,
-        hypotheses: now.hypotheses.filter((h) => !cancelled.includes(h.task)),
-      })
+      this.run.update<Board>("board.json", (now) => ({
+        ...(now ?? b),
+        hypotheses: (now ?? b).hypotheses.filter((h) => !cancelled.includes(h.task)),
+      }))
     }
     const kept = queued.length - cancelled.length
     this.log(
