@@ -117,6 +117,9 @@ export type AgentModelRole = "base" | "varop" | "worker" | "ghost"
 
 export interface AgentTurn {
   argv: string[]
+  /** the prompt, piped to the CLI: an argument is capped at 128 KiB on Linux (E2BIG), and a var-op's
+   * prompt (the board, its journal, workers' notes) outgrows that in a long run */
+  stdin: string
   /** what the turn said: its session, its last message, whether it ended well, what was refused */
   result(out: string, err: string, exitCode: number | null): Omit<AgentResult, "aborted">
 }
@@ -135,8 +138,7 @@ export async function runAgent(a: AgentRun): Promise<AgentResult> {
   )
   const proc = Bun.spawn(turn.argv, {
     cwd: a.cwd,
-    // nothing to read: a CLI that reads a piped stdin into its prompt (codex) gets none
-    stdin: "ignore",
+    stdin: new Response(turn.stdin),
     env: { ...process.env, ...a.env },
     stdout: "pipe",
     stderr: "pipe",
