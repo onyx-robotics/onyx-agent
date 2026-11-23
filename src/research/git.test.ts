@@ -75,3 +75,25 @@ test("the clone's files are the base branch's, and follow it as the remote moves
   // a sha still resolves
   expect(resolveCommit(clone, b1)).toBe(b1)
 })
+
+test("a remote whose default branch doesn't exist still clones onto the base", () => {
+  const root = mkdtempSync(join(tmpdir(), "onyx-clone-"))
+  const src = join(root, "src")
+  const remote = join(root, "remote.git")
+  const clone = join(root, "clone")
+  mkdirSync(src)
+  git(src, "init", "--quiet", "-b", "main")
+  writeFileSync(join(src, "a.txt"), "main\n")
+  git(src, "add", "-A")
+  git(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "main")
+  const m = git(src, "rev-parse", "HEAD")
+  // `git init --bare` names a default branch (master) that is never pushed: the clone has no HEAD
+  git(root, "init", "--quiet", "--bare", "-b", "master", remote)
+  git(src, "push", "--quiet", remote, "main")
+
+  ensureClone(remote, clone, "main")
+  expect(git(clone, "rev-parse", "HEAD")).toBe(m)
+  expect(readFileSync(join(clone, "a.txt"), "utf8")).toBe("main\n")
+  ensureClone(remote, clone, "main") // and again, now that it has one
+  expect(git(clone, "rev-parse", "HEAD")).toBe(m)
+})

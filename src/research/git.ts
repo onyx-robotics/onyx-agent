@@ -28,8 +28,21 @@ export function ensureClone(remote: string, dir: string, base: string) {
   git(dir, "fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*")
   const commit = resolveCommit(dir, base)
   // detached, so a worktree can still take the branch; forced, since no one edits this checkout
-  if (git(dir, "rev-parse", "HEAD") !== commit)
-    git(dir, "checkout", "--quiet", "--force", "--detach", commit)
+  if (headOf(dir) !== commit) git(dir, "checkout", "--quiet", "--force", "--detach", commit)
+}
+
+/**
+ * The commit checked out in `dir`, or "" when there is none: a clone of a remote whose default
+ * branch doesn't exist (a bare repository made with `git init --bare` names `master`, pushed only
+ * `main`) has nothing checked out until ensureClone detaches it onto the base.
+ */
+function headOf(dir: string): string {
+  const p = Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
+    cwd: dir,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  return p.exitCode === 0 ? p.stdout.toString().trim() : ""
 }
 
 /**
