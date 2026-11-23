@@ -13,8 +13,11 @@ export function git(cwd: string, ...args: string[]): string {
   return p.stdout.toString().trim()
 }
 
-/** A clone of the remote the supervisor makes worktrees from. */
-export function ensureClone(remote: string, dir: string) {
+/**
+ * A clone of the remote the supervisor makes worktrees from, its files at `base` (the run's
+ * baseBranch): the base agent and the var-op read them, so not the remote's default branch.
+ */
+export function ensureClone(remote: string, dir: string, base: string) {
   if (!existsSync(`${dir}/.git`)) {
     const p = Bun.spawnSync(["git", "clone", "--quiet", remote, dir], {
       stdout: "pipe",
@@ -23,11 +26,18 @@ export function ensureClone(remote: string, dir: string) {
     if (p.exitCode !== 0) throw new Error(`git clone ${remote}: ${p.stderr.toString()}`)
   }
   git(dir, "fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*")
+  const commit = resolveCommit(dir, base)
+  // detached, so a worktree can still take the branch; forced, since no one edits this checkout
+  if (git(dir, "rev-parse", "HEAD") !== commit)
+    git(dir, "checkout", "--quiet", "--force", "--detach", commit)
 }
 
-/** The commit a ref names (a sha, a branch on the remote, or `HEAD`). */
+/**
+ * The commit a ref names (a branch on the remote, a sha, or `HEAD`). The remote's branch first:
+ * the clone's own branch of that name (its default branch, made by the clone) is never fetched.
+ */
 export function resolveCommit(repo: string, ref: string): string {
-  for (const r of [ref, `origin/${ref}`]) {
+  for (const r of [`origin/${ref}`, ref]) {
     try {
       return git(repo, "rev-parse", "--verify", `${r}^{commit}`)
     } catch {
