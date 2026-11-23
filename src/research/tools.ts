@@ -80,17 +80,16 @@ const updateBoard = (run: RunDir, change: (b: Board) => void) =>
     return now
   })
 
-/** An aspect's id by name: an existing one of the same name (or very near it), or a new one. */
+/**
+ * An aspect is the same aspect by its name, normalized (case, spaces and punctuation aside), never
+ * by its embedding: gte-small scores unrelated short names about 0.8 against each other
+ * (docs/knowledge-graph.md), so "Algorithm choice" came out a duplicate of "Sieve memory layout".
+ */
+const aspectKey = (name: string) => `aspect:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
+
+/** An aspect's id by name: the one of the same name, or a new one. */
 async function aspectId(onyx: OnyxClient, name: string, author: string): Promise<string> {
-  const key = `aspect:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
-  try {
-    return (await onyx.resolve({ system: SOURCE, key })).id
-  } catch {
-    const near = await onyx.related({ q: name, types: ["topic"], limit: 1, expand: false })
-    const hit = near.results[0]
-    if (hit && (hit.similarity ?? 0) >= 0.85) return hit.item.id
-    return upsert(onyx, key, { type: "topic", name, createdBy: author })
-  }
+  return upsert(onyx, aspectKey(name), { type: "topic", name, createdBy: author })
 }
 
 function formatResult(r: KgResult): string {
@@ -208,10 +207,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const [name, description] = args
       if (!name) throw new Usage("aspect needs a name")
       const e = env()
-      const key = `aspect:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
-      const near = await e.onyx.related({ q: name, types: ["topic"], limit: 3, expand: false })
-      const dup = near.results.find((r) => (r.similarity ?? 0) >= 0.85)
-      if (dup) return `exists: ${dup.item.id} "${dup.item.name}" (use it)`
+      const key = aspectKey(name)
+      const there = await e.onyx.resolve({ system: SOURCE, key }).catch(() => null)
+      if (there) return `exists: ${there.id} "${name}" (use it)`
       const id = await upsert(e.onyx, key, {
         type: "topic",
         name,

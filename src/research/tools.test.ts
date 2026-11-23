@@ -18,7 +18,8 @@ function fakeRun(handler: Handler, board: Board) {
       const path = url.pathname.replace(/^\/api\/v1/, "") + url.search
       const body = req.method === "GET" ? undefined : await req.json().catch(() => undefined)
       calls.push({ method: req.method, path, body })
-      return Response.json((await handler(req.method, path, body)) ?? {})
+      const out = await handler(req.method, path, body)
+      return out instanceof Response ? out : Response.json(out ?? {})
     },
   })
   const root = mkdtempSync(join(tmpdir(), "onyx-tools-"))
@@ -52,7 +53,84 @@ afterEach(() => {
   for (const f of cleanup.splice(0)) f()
 })
 
+/** a command as an agent's shell runs it: what it prints, and its exit code */
+async function research(name: string, ...args: string[]) {
+  const out: string[] = []
+  const log = console.log
+  const error = console.error
+  console.log = console.error = (s: string) => void out.push(s)
+  try {
+    const code = await runTool(name, args)
+    return { code, out: out.join("\n") }
+  } finally {
+    console.log = log
+    console.error = error
+  }
+}
+
+const SIEVE = "01a20178-f12c-7000-aae4-86bf14ae7fdd"
 const TRACK = "01a20177-99b7-7005-adb6-97dfce7d1110"
+
+/** an org with one aspect, "Sieve memory layout", that gte-small finds near anything */
+function graphWithOneAspect() {
+  const keys = new Map([["aspect:sieve-memory-layout", SIEVE]])
+  return fakeRun(
+    (_m, path, body) => {
+      const url = new URL(path, "http://x")
+      if (url.pathname === "/entities/resolve") {
+        const id = keys.get(url.searchParams.get("key")!)
+        return id ? { id } : Response.json({ error: { code: "not_found" } }, { status: 404 })
+      }
+      if (url.pathname === "/kg/related")
+        return {
+          results: [
+            { item: { id: SIEVE, type: "topic", name: "Sieve memory layout" }, similarity: 0.94 },
+          ],
+        }
+      if (url.pathname === "/ingest")
+        for (const it of (body as { items?: { source?: { key: string } }[] }).items ?? [])
+          if (it.source) keys.set(it.source.key, `id-of-${it.source.key}`)
+      return {}
+    },
+    { tracks: [{ id: TRACK, name: "t", why: "w", status: "exploring", weight: 1 }], hypotheses: [] }
+  )
+}
+
+test("an aspect with another name is recorded, however near gte-small scores it", async () => {
+  const { calls } = graphWithOneAspect()
+  const r = await research("aspect", "Algorithm choice", "which algorithm counts the primes")
+  expect(r).toEqual({ code: 0, out: "aspect id-of-aspect:algorithm-choice: Algorithm choice" })
+  // the same name, however written, is the same aspect
+  const again = await research("aspect", "algorithm  CHOICE")
+  expect(again.out).toBe(`exists: id-of-aspect:algorithm-choice "algorithm  CHOICE" (use it)`)
+  expect(calls.filter((c) => c.path === "/ingest")).toHaveLength(1)
+})
+
+test("--about names the aspect it says, not the nearest one", async () => {
+  const { calls } = graphWithOneAspect()
+  const r = await research(
+    "propose",
+    ...[
+      "--track",
+      TRACK,
+      "--title",
+      "t",
+      "--why",
+      "w",
+      "--about",
+      "Algorithm choice,Sieve memory layout",
+    ]
+  )
+  expect(r.code).toBe(0)
+  const hypothesis = calls.find(
+    (c) => c.path === "/ingest" && JSON.stringify(c.body).includes('"hypothesis"')
+  )!.body as { edges: { rel: string; dst: string }[] }
+  expect(hypothesis.edges.filter((x) => x.rel === "about").map((x) => x.dst)).toEqual([
+    "id-of-aspect:algorithm-choice",
+    SIEVE,
+  ])
+})
+
 const slow = () => new Promise((r) => setTimeout(r, 50))
 
 test("tracks and hypotheses written at once all reach the board", async () => {
