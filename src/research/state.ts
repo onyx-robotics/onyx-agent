@@ -3,8 +3,25 @@
  * and a folder per worker that its tool calls write to. Everything the platform needs is on the
  * platform; this is what lets the supervisor pick up where it was after a restart.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
+
+/** a lock older than this was left by a process that died holding it */
+const LOCK_STALE_MS = 30_000
+const LOCK_WAIT_MS = 60_000
+
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
 export interface WorkerState {
   /** the worker's id: the var-op's worker_task, its first turn */
@@ -136,11 +153,51 @@ export class RunDir {
     return existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as T) : null
   }
 
-  /** written whole, then renamed: a reader never sees half a file */
+  /**
+   * written whole, then renamed: a reader never sees half a file. Each write has a temp file of
+   * its own, so two writers at once never share one.
+   */
   write(file: string, value: unknown) {
     const p = this.path(file)
-    writeFileSync(`${p}.tmp`, JSON.stringify(value, null, 2))
-    renameSync(`${p}.tmp`, p)
+    const tmp = `${p}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+    writeFileSync(tmp, JSON.stringify(value, null, 2))
+    renameSync(tmp, p)
+  }
+
+  /**
+   * Read, change and write a file as one step, under a lock on it: the agents' commands run in
+   * processes of their own, often several at once, and each writing back the copy it read would
+   * drop the others' changes. `change` runs with the lock held, so it reads the file as it is now:
+   * do anything slow (an API call) before, never inside it.
+   */
+  update<T>(file: string, change: (value: T | null) => T): T {
+    const lock = `${this.path(file)}.lock`
+    const until = Date.now() + LOCK_WAIT_MS
+    for (;;) {
+      try {
+        closeSync(openSync(lock, "wx"))
+        break
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e
+        const age = (() => {
+          try {
+            return Date.now() - statSync(lock).mtimeMs
+          } catch {
+            return 0
+          }
+        })()
+        if (age > LOCK_STALE_MS) rmSync(lock, { force: true })
+        else if (Date.now() > until) throw new Error(`${file} is locked (${lock})`)
+        else pause(10)
+      }
+    }
+    try {
+      const value = change(this.read<T>(file))
+      this.write(file, value)
+      return value
+    } finally {
+      rmSync(lock, { force: true })
+    }
   }
 
   state(): RunState {

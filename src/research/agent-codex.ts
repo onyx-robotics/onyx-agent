@@ -106,12 +106,13 @@ export const codex: AgentCli = {
       ...(a.tools.tools.length ? [] : ["--disable", "shell_tool", "--disable", "unified_exec"]),
     ]
     if (a.resume) argv.push(a.fork ? "fork" : "resume", a.resume)
-    // after `--`: a prompt that starts with a dash is still the prompt
+    // `-`: the prompt comes on stdin (AgentTurn.stdin)
     const note = notes(a)
-    argv.push("--", note ? `${note}\n\n${a.prompt}` : a.prompt)
+    argv.push("-")
 
     return {
       argv,
+      stdin: note ? `${note}\n\n${a.prompt}` : a.prompt,
       result(out, err, exitCode) {
         const events = out
           .split("\n")

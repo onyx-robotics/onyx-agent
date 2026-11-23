@@ -148,7 +148,7 @@ export async function setup(cfgPath: string) {
   const onyx = client(run.dir)
   await declareVocabulary(onyx, cfg, console.log)
   const repo = run.path("repo")
-  ensureClone(cfg.remote, repo)
+  ensureClone(cfg.remote, repo, cfg.baseBranch)
   writeShim(run)
 
   const me = await onyx.me()
@@ -496,11 +496,10 @@ export class Supervisor {
     if (queued.length) {
       await this.onyx.cancelJobs(queued, "the run's time was up")
       // off the board, so a resumed run proposes again rather than wait on them
-      const now = this.run.read<Board>("board.json") ?? b
-      this.run.write("board.json", {
-        ...now,
-        hypotheses: now.hypotheses.filter((h) => !queued.includes(h.task)),
-      })
+      this.run.update<Board>("board.json", (now) => ({
+        ...(now ?? b),
+        hypotheses: (now ?? b).hypotheses.filter((h) => !queued.includes(h.task)),
+      }))
     }
     this.log(
       `proposing is over: ${queued.length} queued hypotheses cancelled; letting what's running finish`
@@ -660,7 +659,7 @@ export class Supervisor {
     const task = a.id
     const hypothesis = String(a.props.hypothesis)
     const h = (await this.onyx.getEntity(hypothesis)) as { name?: string; summary?: string | null }
-    ensureClone(this.cfg.remote, this.repo)
+    ensureClone(this.cfg.remote, this.repo, this.cfg.baseBranch)
     let baseCommit: string
     try {
       baseCommit = resolveCommit(this.repo, String(a.props.base_commit ?? this.cfg.baseBranch))
