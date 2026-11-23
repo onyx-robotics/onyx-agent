@@ -11,6 +11,10 @@
 
 ## Install
 
+This installs `onyx` on the machine that runs the research: your laptop or a server. You'll need git, a signed-in coding agent (Claude Code or Codex CLI), an account in an Onyx org, and a repository with a remote you can push to ([GETTING_STARTED.md](GETTING_STARTED.md#what-you-need) has the details).
+
+A machine with hardware (a rig, a bench, a GPU box) gets **onyx-site** instead, a separate install from PyPI that needs no `onyx`, Bun or Node: `uv tool install onyx-site` (Python 3.12 or later). [GETTING_STARTED.md](GETTING_STARTED.md#9-endpoints-on-other-machines-sites) sets one up. One machine can have both.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/onyx-robotics/onyx-agent/main/scripts/install.sh | sh
 ```
@@ -94,7 +98,7 @@ onyx registry apply packs/acme.yaml --yes --wait
 
 Agents improve your code against your metrics: a base agent studies the repository, then a variational operator proposes hypotheses and workers test them, each in its own worktree, by running experiments on your project's endpoints (a benchmark, a simulator, a robot). Every hypothesis and experiment is a job in your org's queue, and every result and insight is in the knowledge graph, for anyone in the org to read and question.
 
-You need: `onyx login`, git, a signed-in [Claude Code](https://claude.com/claude-code) or [Codex CLI](https://github.com/openai/codex) (a run's agents are sessions of the one its config's `agent` names), and an `onyx/research.json` in the repository:
+You need: `onyx setup` (or `onyx login`), git, a signed-in [Claude Code](https://claude.com/claude-code) or [Codex CLI](https://github.com/openai/codex) (a run's agents are sessions of the one its config's `agent` names), and an `onyx/research.json` in the repository:
 
 ```json
 {
