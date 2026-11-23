@@ -148,7 +148,7 @@ export async function setup(cfgPath: string) {
   const onyx = client(run.dir)
   await declareVocabulary(onyx, cfg, console.log)
   const repo = run.path("repo")
-  ensureClone(cfg.remote, repo)
+  ensureClone(cfg.remote, repo, cfg.baseBranch)
   writeShim(run)
 
   const me = await onyx.me()
@@ -659,7 +659,7 @@ export class Supervisor {
     const task = a.id
     const hypothesis = String(a.props.hypothesis)
     const h = (await this.onyx.getEntity(hypothesis)) as { name?: string; summary?: string | null }
-    ensureClone(this.cfg.remote, this.repo)
+    ensureClone(this.cfg.remote, this.repo, this.cfg.baseBranch)
     let baseCommit: string
     try {
       baseCommit = resolveCommit(this.repo, String(a.props.base_commit ?? this.cfg.baseBranch))
