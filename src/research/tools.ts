@@ -72,6 +72,38 @@ function env(): Env {
 
 const board = (run: RunDir) => run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The ids this run knows: its board's hypotheses and tracks, and its experiments. */
+function runIds(run: RunDir, b: Board): string[] {
+  const s = run.state()
+  return [
+    ...b.hypotheses.map((h) => h.id),
+    ...b.tracks.map((t) => t.id),
+    ...Object.keys(s.results ?? {}),
+    ...Object.values(s.workers ?? {}).flatMap((w) => [
+      ...w.experiments,
+      ...(run.read<string[]>(`workers/${w.task}/pending.json`) ?? []),
+    ]),
+  ]
+}
+
+/**
+ * An id as an agent gives it, the way `--track` and `withdraw` take one: whole (anything in the
+ * graph), or the end of one of `known`. What doesn't resolve is a usage error naming the flag,
+ * not an ingest's unknown ref.
+ */
+function resolveRef(known: string[], ref: string, flag: string, what: string): string {
+  if (UUID.test(ref)) return ref
+  const hits = [...new Set(known.filter((id) => id.endsWith(ref)))]
+  if (hits.length === 1) return hits[0]!
+  throw new Usage(
+    hits.length
+      ? `${flag} ${ref}: the end of ${hits.length} ids (${hits.join(", ")}): give more of it`
+      : `${flag} ${ref}: no ${what} of this run's id ends with it: give its full id`
+  )
+}
+
 /** An aspect's id by name: an existing one of the same name (or very near it), or a new one. */
 async function aspectId(onyx: OnyxClient, name: string, author: string): Promise<string> {
   const key = `aspect:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
@@ -308,12 +340,24 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const task = e.onyx.newId()
       const priority = Math.round(Number(o.priority ?? 0))
       const base = o.base ?? null
+      const known = runIds(e.run, b)
+      const informedBy = list(o["informed-by"]).map((x) =>
+        resolveRef(known, x, "--informed-by", "hypothesis, track or experiment")
+      )
+      const reworks = o.reworks
+        ? resolveRef(
+            b.hypotheses.map((h) => h.id),
+            o.reworks,
+            "--reworks",
+            "hypothesis"
+          )
+        : null
       const edges = [
         { rel: "in_track", src: id, dst: track.id },
         // and its run, so the campaign's plot (onyx research plot) finds its experiments
         { rel: "in_campaign", src: id, dst: e.run.state().campaign },
-        ...list(o["informed-by"]).map((x) => ({ rel: "informed_by", src: id, dst: x })),
-        ...(o.reworks ? [{ rel: "reworks", src: id, dst: o.reworks }] : []),
+        ...informedBy.map((x) => ({ rel: "informed_by", src: id, dst: x })),
+        ...(reworks ? [{ rel: "reworks", src: id, dst: reworks }] : []),
       ]
       for (const name of list(o.about))
         edges.push({ rel: "about", src: id, dst: await aspectId(e.onyx, name, e.agent) })
@@ -567,6 +611,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           return `Similar insights are already in the graph:\n${similar.map(formatResult).join("\n")}\n\nDecide how yours relates to each (supports, contradicts, refines, supersedes; or none), then run the same command again with --checked and a --rel <relation>:<id>[:confidence] for each that relates.`
       }
       const id = e.onyx.newId()
+      const known = runIds(e.run, board(e.run))
+      const ref = (x: string, flag: string) =>
+        resolveRef(known, x, flag, "hypothesis, track or experiment")
       const rels = (o.rel ?? []).map((r) => {
         const [rel, dst, conf] = r.split(":")
         if (!rel || !dst || !["supports", "contradicts", "refines", "supersedes"].includes(rel))
@@ -574,14 +621,18 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         return {
           rel,
           src: id,
-          dst,
+          dst: ref(dst, "--rel"),
           assertion: "inferred" as const,
           ...(conf ? { confidence: Number(conf) } : {}),
         }
       })
       const edges = [
-        ...list(o.from).map((x) => ({ rel: "generated_by", src: id, dst: x })),
-        ...list(o["informed-by"]).map((x) => ({ rel: "informed_by", src: id, dst: x })),
+        ...list(o.from).map((x) => ({ rel: "generated_by", src: id, dst: ref(x, "--from") })),
+        ...list(o["informed-by"]).map((x) => ({
+          rel: "informed_by",
+          src: id,
+          dst: ref(x, "--informed-by"),
+        })),
         ...rels,
       ]
       for (const name of list(o.about))
