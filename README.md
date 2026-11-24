@@ -6,34 +6,6 @@
 
 There are two installs, each with its own requirements, and neither needs the other: the **agent** (`onyx`) on the machine that runs the research, and a **site** (`onyx-site`) on a machine with hardware, only for experiments on hardware or another machine. One machine can have both.
 
-```mermaid
-flowchart LR
-  subgraph same["Same machine"]
-    direction TB
-    subgraph laptop1["laptop"]
-      a1["onyx"]
-      s1["onyx-site"]
-    end
-    q1[("Onyx job queue")]
-    a1 --> q1
-    q1 --> s1
-    s1 --- r1(["rig"])
-  end
-  subgraph separate["Separate site"]
-    direction TB
-    subgraph laptop2["laptop"]
-      a2["onyx"]
-    end
-    q2[("Onyx job queue")]
-    subgraph lab["lab PC"]
-      s2["onyx-site"]
-    end
-    a2 --> q2
-    q2 --> s2
-    s2 --- r2(["rig"])
-  end
-```
-
 ### Agent
 
 Your laptop or a server. It runs the `onyx` command and the run's agents.
@@ -92,6 +64,42 @@ The machine with the hardware: the agent's own machine, or a lab PC next to the 
    ```
 
 2. **Set it up**: write the site file, enrol, keep it running and add your drivers, following [docs/sites/SETUP.md](docs/sites/SETUP.md), or let your coding agent do it in step 3 above.
+
+## How it works
+
+- **The app** ([app.onyxresearch.ai](https://app.onyxresearch.ai)) holds your org's knowledge graph and its job queue. Runs, hypotheses, experiments and results all show up there.
+- **The agent** (`onyx`) runs the research: a base agent studies your repository, a var-op proposes hypotheses, and workers test them by putting experiments on the queue.
+- **A site** (`onyx-site`) takes the experiments for its units off the queue, runs each with a driver on your hardware, and reports the metrics back. The agent downloads the result files from the site's file server.
+
+The agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment that needs no hardware doesn't need a site: the agent runs its driver itself.
+
+```mermaid
+flowchart LR
+  subgraph same["Same machine"]
+    direction TB
+    subgraph laptop1["laptop"]
+      a1["onyx"]
+      s1["onyx-site"]
+    end
+    q1[("Onyx job queue")]
+    a1 --> q1
+    q1 --> s1
+    s1 --- r1(["rig"])
+  end
+  subgraph separate["Separate site"]
+    direction TB
+    subgraph laptop2["laptop"]
+      a2["onyx"]
+    end
+    q2[("Onyx job queue")]
+    subgraph lab["lab PC"]
+      s2["onyx-site"]
+    end
+    a2 --> q2
+    q2 --> s2
+    s2 --- r2(["rig"])
+  end
+```
 
 ## Run research
 
