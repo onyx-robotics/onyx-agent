@@ -1,137 +1,183 @@
 # @onyx-robotics/agent
 
-[Onyx](https://onyxresearch.ai) is an org-wide research graph: people and AI agents log experiments, data, hardware, ideas and goals, and see what came from what. This package is everything of Onyx that runs on your machine:
+[Onyx](https://onyxresearch.ai) is an org-wide research graph: people and AI agents log experiments, data, hardware, ideas and goals, and see what came from what. This package is the part of Onyx that runs on your machine:
 
-- **`onyx`**, the command line: sign in, read the graph, log work, ingest files, queue jobs, keep your org's vocabulary as code.
-- **`onyx research`**: autoresearch on your machine. Agents run experiments on your codebase in parallel, and what they learn goes into your org's knowledge graph.
-- **The SDK** (`@onyx-robotics/agent/sdk`): `OnyxClient`, for agents, scripts and integrations.
-- **Skills for coding agents** (`skills/`): how a coding agent (Claude Code or Codex CLI) uses `onyx`, and set a repository up for a research run.
-
-**New to Onyx?** [GETTING_STARTED.md](GETTING_STARTED.md) takes you from installing to your first research run, endpoints on other machines included.
+- **`onyx`**, the command line: sign in, read and write the graph, queue jobs.
+- **`onyx research`**: agents improve your code against your metrics, running experiments in parallel and recording what they learn in the graph.
+- **The SDK** (`@onyx-robotics/agent/sdk`), for scripts and integrations.
+- **Skills** that teach a coding agent (Claude Code or Codex CLI) to use `onyx` and set a repository up for a research run.
 
 ## Install
 
-This installs `onyx` on the machine that runs the research: your laptop or a server. You'll need git, a signed-in coding agent (Claude Code or Codex CLI), an account in an Onyx org, and a repository with a remote you can push to ([GETTING_STARTED.md](GETTING_STARTED.md#what-you-need) has the details).
+There are two installs. The **agent** (`onyx`) goes on the machine that runs the research. A **site** (`onyx-site`) is only needed when experiments run on hardware or on another machine. Neither needs the other, and one machine can have both.
 
-A machine with hardware (a rig, a bench, a GPU box) gets **onyx-site** instead, a separate install from PyPI that needs no `onyx`, Bun or Node: `uv tool install onyx-site` (Python 3.12 or later). [GETTING_STARTED.md](GETTING_STARTED.md#9-endpoints-on-other-machines-sites) sets one up. One machine can have both.
+```mermaid
+flowchart LR
+  subgraph same["Same machine"]
+    direction TB
+    subgraph laptop1["laptop"]
+      a1["onyx"]
+      s1["onyx-site"]
+    end
+    q1[("Onyx job queue")]
+    a1 --> q1
+    q1 --> s1
+    s1 --- r1(["rig"])
+  end
+  subgraph separate["Separate site"]
+    direction TB
+    subgraph laptop2["laptop"]
+      a2["onyx"]
+    end
+    q2[("Onyx job queue")]
+    subgraph lab["lab PC"]
+      s2["onyx-site"]
+    end
+    a2 --> q2
+    q2 --> s2
+    s2 --- r2(["rig"])
+  end
+```
+
+`onyx` puts each experiment on your org's queue; `onyx-site` takes the ones for its units off it, runs them and reports back. Neither machine has to reach the other, except that the run downloads an experiment's result files from the site's file server (`public_url`). An experiment that needs no hardware doesn't need a site at all: `onyx` runs its driver itself (see [Run research](#run-research)).
+
+### Agent
+
+On your laptop or a server. You need Linux or macOS (on Windows, WSL), git, a signed-in [Claude Code](https://claude.com/claude-code) or [Codex CLI](https://github.com/openai/codex), an account in an Onyx org, and a git repository with a remote you can push to.
 
 ```bash
 curl -fsSL https://onyxresearch.ai/install.sh | bash
+onyx setup     # checks git and your coding agent, signs you in, installs the skills
 ```
 
-A binary that needs neither Bun nor Node, for Linux or macOS (on Windows, WSL), x64 or arm64. It picks this machine's from the [releases](https://github.com/onyx-robotics/onyx-agent/releases), checks it against the release's `SHA256SUMS`, and puts it in `~/.local/bin` (`ONYX_INSTALL_DIR` for another folder, `ONYX_VERSION=v<version>` for another release). Run it again to update. Or download one yourself: `onyx-linux-x64`, `onyx-linux-arm64`, `onyx-darwin-x64` or `onyx-darwin-arm64`.
+The installer puts a standalone binary (no Bun or Node needed) in `~/.local/bin`, checked against the release's `SHA256SUMS`; run it again to update. `ONYX_INSTALL_DIR` picks another folder and `ONYX_VERSION=v<version>` another release, or download one from the [releases](https://github.com/onyx-robotics/onyx-agent/releases) yourself. `onyx setup` is safe to run again: it marks anything missing as `todo`, and after an upgrade it refreshes the skills.
 
-From npm, for the SDK or if you use [Bun](https://bun.sh) (1.3.14 or later, on your `PATH`: the `onyx` command runs on it):
+From npm, for the SDK, or to run `onyx` on [Bun](https://bun.sh) 1.3.14 or later: `npm install -g @onyx-robotics/agent` (or `bun add -g @onyx-robotics/agent`).
+
+### Site
+
+On the machine with the hardware: the agent's own machine, or a lab PC next to the rig. You need Linux or macOS, Python 3.12 or later with [uv](https://docs.astral.sh/uv/) (or pip), an ordinary user that can open the devices, HTTPS out to Onyx, and an org admin to approve the site.
 
 ```bash
-npm install -g @onyx-robotics/agent   # or: bun add -g @onyx-robotics/agent
+uv tool install onyx-site                              # or: pip install --user onyx-site
+onyx-site init --server https://app.onyxresearch.ai    # writes ~/.config/onyx-site/site.toml
 ```
 
-## Set up
+Then describe your units in the site file. For an experiment that's a program in your repository, the shipped `local_program` driver runs it from the experiment's commit:
+
+```toml
+[files]
+bind = "0.0.0.0:7443"
+public_url = "https://bench.example.com:7443"   # reachable from the agent's machine
+# on the agent's own machine: bind = "127.0.0.1:7443", public_url = "http://localhost:7443", insecure_http = true
+
+[policy]
+unit_types = ["solver.bench"]
+
+[repos.solver]
+url = "git@github.com:you/project.git"          # the run's remote, exactly as in research.json
+ssh_key = "keys/solver_ro"                       # a read-only deploy key
+
+[drivers.bench]
+ref = "onyx_site.drivers.local_program:LocalProgram"
+instances = [{ id = "bench-1" }]
+[drivers.bench.config]
+unit_type = "solver.bench"
+command = ["python3", "onyx/endpoints/bench.py"]
+
+[unit_types."solver.bench"]
+driver = "bench"
+fidelity = "hardware"                            # or "sim"
+```
+
+The program writes its metrics to `$ONYX_OUT/metrics.json`, and everything else in `$ONYX_OUT` is kept as the experiment's files. Hardware that needs a long-lived connection gets a driver of its own ([docs/sites/DRIVERS.md](docs/sites/DRIVERS.md)).
 
 ```bash
-onyx setup                # checks git and your coding agent, signs you in, installs the skills for your coding agent
+onyx-site enrol    # an org admin approves the code it prints
+onyx-site run      # keep it running as a service
 ```
 
-Safe to run again (after an upgrade, it refreshes the skills). Or do its steps one at a time:
+[docs/sites/SETUP.md](docs/sites/SETUP.md) has every step: the deploy key, TLS, running as a service, and writing and checking a driver. Your coding agent can also do this with you while it sets up the run.
 
-```bash
-onyx login                # shows a code and opens a page: check the code, pick an org, approve
-onyx whoami               # who you act as, in which org
-```
+## Run research
 
-`onyx login` signs in to `https://app.onyxresearch.ai` (`--url <url>` for another server). It works the way `gh` does: approve this machine in your browser (over SSH, open the printed page anywhere). The sign-in acts as you in the org you chose, lasts 30 days after it was last used (90 at most), and `onyx logout` revokes it. `--admin` also asks for the admin scope.
+The quickest way: in your repository, ask your coding agent to "set up an Onyx research run for this repository". With you, it writes the files below and checks each one. By hand:
 
-Each org has its own profile: `onyx org` lists them, `onyx org use <slug>` switches, `--profile <slug>` picks one for a command. Profiles live in `~/.config/onyx/config.json` (or `$XDG_CONFIG_HOME/onyx`, or `$ONYX_CONFIG`), readable by you only.
+1. **Write an endpoint**: something that runs one experiment and reports its metrics. A driver (`onyx/endpoints/bench.py`) that runs in a checkout of the experiment's commit, ends with a line `METRICS {"solver.speedup": 3.2}` and exits 0, and a short guide (`onyx/endpoints/bench.md`) for the agents: what it measures, how long it takes, its rules. Run it once yourself.
 
-**In CI and scripts**, use a personal token (Account → Personal tokens) or an API key (Admin → API keys, which acts as its AI agent): set `ONYX_URL` and `ONYX_TOKEN`, or `echo "$ONYX_TOKEN" | onyx login --with-token`.
+2. **Write `onyx/research.json`**:
 
-## Use it
+   ```json
+   {
+     "name": "solver speed",
+     "goal": "Make solver.py as fast as possible while staying valid on every instance.",
+     "remote": "git@github.com:you/project.git",
+     "editable": ["solver.py"],
+     "metrics": [
+       { "key": "solver.speedup", "better": "higher" },
+       { "key": "solver.valid_fraction", "better": "higher" }
+     ],
+     "endpoints": [
+       {
+         "type": "solver.bench",
+         "label": "solver.py on 100 instances, timed against the reference",
+         "guide": "onyx/endpoints/bench.md",
+         "driver": "python onyx/endpoints/bench.py"
+       }
+     ],
+     "workers": 2,
+     "minutes": 30
+   }
+   ```
+
+   - Name types and metrics `<namespace>.<name>`, and list every metric an endpoint reports (each can have a `label` and `unit`): the run adds the ones your org doesn't have to its registry.
+   - An endpoint on a site has `"site": true` instead of a `driver`.
+   - Optional: `capacity` and `timeoutS` per endpoint, `baseBranch`, `experimentsPerTask`, `agent` (`claude`, the default, or `codex`; changing it needs `setup` again) and `models` per role.
+
+   Add `.onyx-research/` to `.gitignore`, then commit and push.
+
+3. **Run it**:
+
+   ```bash
+   onyx research setup onyx/research.json     # checks this machine; the base agent studies the repository
+   onyx research run onyx/research.json       # agents propose and test changes until the minutes are up
+   onyx research steer onyx/research.json "try caching the factorisation"
+   onyx research help                         # every research command
+   ```
+
+   Read the base agent's summary after `setup`: if it misunderstood, fix the goal or the guide and set up again. Watch the run's hypotheses, experiments and insights in the Onyx app. Ctrl+C stops it; `run` again carries it on (`--minutes <n>` for more time). Each agent turn is a Claude Code or Codex session and spends its usage; the total is printed when the run stops. `onyx research greedy` runs a one-agent baseline to compare with, and `fixtures/algotune` is a project ready to try.
+
+| What you see | What to do |
+| --- | --- |
+| `onyx` exits 4 | Not signed in or not allowed: `onyx login` (`--admin` for admin commands) |
+| `not ready to run` | Fix each line it lists: git, the coding agent, `baseBranch` on the remote |
+| An experiment never starts | No free unit of its type: is the site running? (`onyx-site status`) |
+| An experiment ends `refused` | The site's `[policy] unit_types` or `[repos]` doesn't include it |
+| Results are refused | A metric isn't in `metrics` in `research.json`: add it and run again |
+| The base agent fails | Read `.onyx-research/<run name>/logs/base.log` |
+
+## The CLI
 
 Items are named by id, or by a source key `system:key` (`git:9f2c1e`, `plm:arms/arm-2`).
 
 ```bash
-onyx registry show                                   # the org's types, relations, props and dims
 onyx find "arm calibration"                          # items by name
 onyx ls --type experiment --status running --since 7d
-onyx get git:9f2c1e                                  # an item: props, metrics, sources, edges
+onyx get git:9f2c1e                                  # props, metrics, sources, edges
 onyx lineage <item> --up                             # what it came from
 
 onyx add experiment "sweep lr" --source ci:run-812 --status running --prop lr=0.001
 onyx link ci:run-812 checked_out git:9f2c1e
 onyx set ci:run-812 --status succeeded --prop loss=0.12
-onyx ingest runs.ndjson                              # items, edges, metrics and refs, one per line
+onyx ingest runs.ndjson                              # one {"item"|"edge"|"metric"|"ref": …} per line
 
-onyx run --on gpu --name "train v3" --wait           # queue a job, follow it to its end
-onyx jobs                                            # what's in flight
-
-onyx registry plan packs/acme.yaml --detailed-exitcode   # your org's pack as code, in CI
-onyx registry apply packs/acme.yaml --yes --wait
+onyx run --on gpu --name "train v3" --wait           # queue a job and follow it
+onyx registry plan packs/acme.yaml --detailed-exitcode   # the org's vocabulary as code
 ```
 
-`onyx help` lists every command and `onyx help <command>` its flags.
+`onyx help [command]` has the rest. At a terminal the output is tables; in a pipe or for an agent it's JSON (`--json` and `--human` choose). Exit codes: 0 ok, 1 unexpected error, 2 bad usage, 3 invalid input, 4 not signed in or not allowed, 5 not found, 6 conflict, 7 unavailable, 8 registry plan has changes, 9 job didn't succeed.
 
-**Output.** At a terminal you get tables and sentences; anywhere else (a pipe, a script, an agent) JSON: one document per command, NDJSON for streams. `--json` and `--human` choose. Errors go to stderr. Exit codes say what happened:
-
-| Code | Meaning |
-|---|---|
-| 0 | Success |
-| 1 | Unexpected error |
-| 2 | Bad usage |
-| 3 | Invalid input, or a refusal in a registry plan |
-| 4 | Not signed in, or not allowed |
-| 5 | Not found |
-| 6 | A conflict a retry won't fix |
-| 7 | Unavailable after retries |
-| 8 | The registry plan has changes (`--detailed-exitcode`) |
-| 9 | A job ended without succeeding (`run --wait`, `jobs wait`) |
-
-**Ingest files** hold one record per line, each `{"item": …}`, `{"edge": …}`, `{"metric": …}` or `{"ref": …}`. Every item carries a key (an `id`, a `source` or an `identity`), so the same file sent again gives the same state:
-
-```json
-{"item": {"ref": "run", "type": "experiment", "name": "nightly", "source": {"system": "ci", "key": "run-812"}}}
-{"edge": {"rel": "checked_out", "src": "run", "dst": {"source": {"system": "git", "key": "9f2c1e"}}}}
-{"metric": {"entity": "run", "values": {"loss": 0.12}, "step": 1000, "observedAt": "2026-10-10T09:00:00Z"}}
-```
-
-## onyx research
-
-Agents improve your code against your metrics: a base agent studies the repository, then a variational operator proposes hypotheses and workers test them, each in its own worktree, by running experiments on your project's endpoints (a benchmark, a simulator, a robot). Every hypothesis and experiment is a job in your org's queue, and every result and insight is in the knowledge graph, for anyone in the org to read and question.
-
-You need: `onyx setup` (or `onyx login`), git, a signed-in [Claude Code](https://claude.com/claude-code) or [Codex CLI](https://github.com/openai/codex) (a run's agents are sessions of the one its config's `agent` names), and an `onyx/research.json` in the repository:
-
-```json
-{
-  "name": "solver speed",
-  "goal": "Make solver.py as fast as possible while staying valid on every instance.",
-  "remote": "git@github.com:you/project.git",
-  "editable": ["solver.py"],
-  "metrics": [{ "key": "solver.speedup", "better": "higher" }],
-  "endpoints": [
-    {
-      "type": "solver.bench",
-      "label": "the benchmark, 100 instances",
-      "guide": "onyx/endpoints/bench.md",
-      "driver": "python onyx/endpoints/bench.py"
-    }
-  ],
-  "workers": 2,
-  "minutes": 30
-}
-```
-
-Endpoint types and metrics are named `<namespace>.<name>`, and the run adds the ones your org doesn't have to its registry (every metric the endpoints report goes in `metrics`, with an optional `label` and `unit`); an endpoint's driver runs in a checkout of the experiment's commit and prints a last line `METRICS {json}`. An endpoint with `"site": true` and no driver runs on a site instead: a machine with hardware, or another computer, running `onyx-site`. `agent` is the coding agent the run's agents are sessions of (`claude`, the default, or `codex`), and `models` each agent's model (by default its CLI's choice for that role: Claude Code's base agent and var-op on `opus`, workers on `sonnet`, ghosts on `haiku`; Codex's all on the model your Codex is set to); a run set up with one agent carries on only with it, so changing `agent` means running `onyx research setup` again. `agent`, `models`, `experimentsPerTask`, `baseBranch`, `capacity` and `timeoutS` have defaults. [GETTING_STARTED.md](GETTING_STARTED.md) has every step.
-
-```bash
-onyx research setup onyx/research.json          # the base agent studies the repository
-onyx research run onyx/research.json            # propose, test and learn until the minutes are up
-onyx research steer onyx/research.json "try vectorising the inner loop"
-onyx research greedy onyx/research.json         # a one-agent baseline to compare a run with
-onyx research help                              # these, and the commands agents use in a run
-onyx research experiment --help                 # one of those commands' usage
-```
-
-A run trades your sign-in for a key of its own, so its jobs are taken only by its own runner. Its state is kept in `.onyx-research/` in the repository (add it to `.gitignore`), so a run that stops picks up where it was. `fixtures/algotune` in this repo is a project ready to run.
+Each org you sign in to has its own profile (`onyx org`, `onyx org use <slug>`, `--profile <slug>`), kept in `~/.config/onyx/config.json`; a sign-in lasts 30 days after its last use. `onyx login --url <url>` signs in to another server. In CI, set `ONYX_URL` and `ONYX_TOKEN` (a personal token or an API key).
 
 ## The SDK
 
@@ -146,36 +192,26 @@ await onyx.ingest({
 })
 ```
 
-Every write carries an Idempotency-Key its retries reuse (network errors, 429 and 5xx, retryable conflicts), so the server applies it once. `stream()` sends records in order, in chunks, as `onyx ingest` does. The SDK runs in Bun and in Node 22 or later.
+Writes are applied once however often they're retried. The SDK runs in Bun and in Node 22 or later.
 
 ## The skills
 
-- `skills/onyx/SKILL.md` teaches a coding agent to sign in, read the graph before it writes, log its work and start `onyx research`.
-- `skills/onyx-research-setup/SKILL.md` teaches it to set a repository up for a run with you: the goal and metrics, endpoint drivers and guides, `onyx/research.json` and sites, each checked before the run.
+`onyx setup` installs these where your coding agent reads them (`~/.claude/skills`, `~/.codex/skills`; with `--project`, this folder's `.claude/skills` and `.agents/skills`). For another coding agent, copy `skills/` into its instructions folder.
 
-`onyx setup` installs them where each coding agent it finds reads them: `~/.claude/skills` for Claude Code, `~/.codex/skills` (or `$CODEX_HOME/skills`) for Codex CLI (`--project`: this folder's `.claude/skills` and `.agents/skills`). They're part of the program, so a standalone binary installs them too. For another coding agent, give it the same files in its own skills or instructions folder. Or copy them yourself from an npm install:
-
-```bash
-mkdir -p ~/.claude/skills && cp -r "$(npm root -g)/@onyx-robotics/agent/skills/"* ~/.claude/skills/
-```
-
-The research run's own agents work from three more, which `onyx research` builds into each agent's first message, so they're where a role is changed. `onyx setup` installs them with the other two, but they're for a run's agents, not your coding agent.
-
-- `skills/onyx-research-base/SKILL.md`: the base agent reads the codebase and how it's measured, and writes the summary every other agent starts from.
-- `skills/onyx-research-varop/SKILL.md`: the variational operator plans the run: tracks and hypotheses, keeping the slots busy, learning from results, and its journal.
-- `skills/onyx-research-worker/SKILL.md`: a worker tests one hypothesis: experiments only through the queue, what an experiment sends and gets back, diagnosing when unsure, the knowledge graph, insights and finishing.
+- `onyx`: sign in, read the graph before writing, log work, start `onyx research`.
+- `onyx-research-setup`: set a repository up for a run with you, checking each piece.
+- `onyx-research-base`, `onyx-research-varop`, `onyx-research-worker`: the roles of a run's own agents, built into their prompts.
 
 ## Develop
 
 ```bash
 bun install
 bun run lint && bun run typecheck && bun run test
-bun run build        # dist/: the JavaScript for Node
-bun run compile      # dist/onyx-<platform>-<arch>: a binary for this machine (-- --all for every one)
+bun run compile      # dist/onyx-<platform>-<arch> (-- --all for every one)
 bun run onyx -- help # the CLI from source
 ```
 
-`src/generated/contracts` is the API's contracts, copied from Onyx's server code: don't edit it. See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes get in.
+`src/generated/contracts` is copied from Onyx's server code: don't edit it. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

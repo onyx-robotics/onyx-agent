@@ -5,7 +5,7 @@ description: Set a repository up for an Onyx research run (onyx research), with 
 
 # Setting a repository up for an Onyx research run
 
-A run needs, in the repository: `onyx/research.json`, a driver and a guide for each endpoint, and names for the endpoints' types and the metrics, which the run adds to the org's registry. You write them with the user, check each one works, and hand over `onyx research setup` and `run`. The package's `GETTING_STARTED.md` is the same path for a person; use the `onyx` skill for the CLI itself.
+A run needs, in the repository: `onyx/research.json`, a driver and a guide for each endpoint, and names for the endpoints' types and the metrics, which the run adds to the org's registry. You write them with the user, check each one works, and hand over `onyx research setup` and `run`. The package README's "Run research" is the same path for a person; use the `onyx` skill for the CLI itself.
 
 Work in this order. Don't write files before step 2's answers, and don't start a run: that's the user's call (step 8).
 
@@ -29,7 +29,7 @@ Ask what you can't read from the code, in one go:
 
 ## 3. The vocabulary (names)
 
-Name each endpoint type and each metric `<namespace>.<name>`, one namespace for the project (a built-in metric like `score` as it is). There's no pack to write or load: the run adds the config's types and metrics to the org's registry when it starts, only those the org doesn't have, and never changes one that's there. See `GETTING_STARTED.md`, step 4.
+Name each endpoint type and each metric `<namespace>.<name>`, one namespace for the project (a built-in metric like `score` as it is). There's no pack to write or load: the run adds the config's types and metrics to the org's registry when it starts, only those the org doesn't have, and never changes one that's there.
 
 - Every metric the drivers report goes in the config's `metrics`, with its direction, or a result is refused. Give it a `label` and a `unit` where the key doesn't say them.
 - A key the org already has keeps its meaning: check `onyx registry` for one the project means to reuse, and pick a new name if it means something else.
@@ -44,7 +44,7 @@ For each, write in `onyx/endpoints/`:
 
 ## 5. The config
 
-Write `onyx/research.json` (fields: `GETTING_STARTED.md`, step 6, and the package README). Then:
+Write `onyx/research.json` (fields: the package README, "Run research"). Then:
 
 - `remote`: the URL every endpoint fetches from, exactly; workers push there.
 - `capacity`: what the endpoint really runs at once (1 for a single rig). `timeoutS`: the time limit per experiment the run starts with, a hard cutoff sent with each experiment to the driver (`time_limit_s` in its params); the user can change it during a run (`onyx research limit`).
