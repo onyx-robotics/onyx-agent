@@ -126,15 +126,6 @@ What your coding agent does in step 3 of the [Quickstart](#quickstart), by hand:
 
    Read the base agent's summary after `setup`: if it misunderstood, fix the goal or the guide and set up again. Watch the run's hypotheses, experiments and insights in the Onyx app. Ctrl+C stops it; `run` again carries it on (`--minutes <n>` for more time). Each agent turn is a Claude Code or Codex session and spends its usage; the total is printed when the run stops. `onyx research greedy` runs a one-agent baseline to compare with, and `fixtures/algotune` is a project ready to try.
 
-| What you see | What to do |
-| --- | --- |
-| `onyx` exits 4 | Not signed in or not allowed: `onyx login` (`--admin` for admin commands) |
-| `not ready to run` | Fix each line it lists: git, the coding agent, `baseBranch` on the remote |
-| An experiment never starts | No free unit of its type: is the site running? (`onyx-site status`) |
-| An experiment ends `refused` | The site's `[policy] unit_types` or `[repos]` doesn't include it |
-| Results are refused | A metric isn't in `metrics` in `research.json`: add it and run again |
-| The base agent fails | Read `.onyx-research/<run name>/logs/base.log` |
-
 ## The CLI
 
 Items are named by id, or by a source key `system:key` (`git:9f2c1e`, `plm:arms/arm-2`).
@@ -182,6 +173,17 @@ Writes are applied once however often they're retried. The SDK runs in Bun and i
 - `onyx`: sign in, read the graph before writing, log work, start `onyx research`.
 - `onyx-research-setup`: set a repository up for a run with you, checking each piece.
 - `onyx-research-base`, `onyx-research-varop`, `onyx-research-worker`: the roles of a run's own agents, built into their prompts.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| `onyx` exits 4 | Not signed in or not allowed: `onyx login` (`--admin` for admin commands) |
+| `not ready to run` | Fix each line it lists: git, the coding agent, `baseBranch` on the remote |
+| An experiment never starts | No free unit of its type: is the site running? (`onyx-site status`) |
+| An experiment ends `refused` | The site's `[policy] unit_types` or `[repos]` doesn't include it |
+| Results are refused | A metric isn't in `metrics` in `research.json`: add it and run again |
+| The base agent fails | Read `.onyx-research/<run name>/logs/base.log` |
 
 ## Develop
 
