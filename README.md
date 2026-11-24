@@ -104,30 +104,7 @@ What your coding agent does in step 3 of the [Quickstart](#quickstart), by hand:
 
 1. **Write an endpoint**: something that runs one experiment and reports its metrics. A driver (`onyx/endpoints/bench.py`) that runs in a checkout of the experiment's commit, ends with a line `METRICS {"solver.speedup": 3.2}` and exits 0, and a short guide (`onyx/endpoints/bench.md`) for the agents: what it measures, how long it takes, its rules. Run it once yourself.
 
-2. **Write `onyx/research.json`**:
-
-   ```json
-   {
-     "name": "solver speed",
-     "goal": "Make solver.py as fast as possible while staying valid on every instance.",
-     "remote": "git@github.com:you/project.git",
-     "editable": ["solver.py"],
-     "metrics": [
-       { "key": "solver.speedup", "better": "higher" },
-       { "key": "solver.valid_fraction", "better": "higher" }
-     ],
-     "endpoints": [
-       {
-         "type": "solver.bench",
-         "label": "solver.py on 100 instances, timed against the reference",
-         "guide": "onyx/endpoints/bench.md",
-         "driver": "python onyx/endpoints/bench.py"
-       }
-     ],
-     "workers": 2,
-     "minutes": 30
-   }
-   ```
+2. **Write `onyx/research.json`**, like [this example](docs/examples/research.json).
 
    - Name types and metrics `<namespace>.<name>`, and list every metric an endpoint reports (each can have a `label` and `unit`): the run adds the ones your org doesn't have to its registry.
    - An endpoint on a site has `"site": true` instead of a `driver`.

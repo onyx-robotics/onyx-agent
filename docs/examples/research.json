@@ -1,0 +1,20 @@
+{
+  "name": "solver speed",
+  "goal": "Make solver.py as fast as possible while staying valid on every instance.",
+  "remote": "git@github.com:you/project.git",
+  "editable": ["solver.py"],
+  "metrics": [
+    { "key": "solver.speedup", "better": "higher" },
+    { "key": "solver.valid_fraction", "better": "higher" }
+  ],
+  "endpoints": [
+    {
+      "type": "solver.bench",
+      "label": "solver.py on 100 instances, timed against the reference",
+      "guide": "onyx/endpoints/bench.md",
+      "driver": "python onyx/endpoints/bench.py"
+    }
+  ],
+  "workers": 2,
+  "minutes": 30
+}
