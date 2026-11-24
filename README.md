@@ -9,28 +9,10 @@ There are two installs, each with its own requirements, and neither needs the ot
 ```mermaid
 flowchart LR
   subgraph same["Same machine"]
-    direction TB
-    subgraph laptop1["laptop"]
-      a1["onyx"]
-      s1["onyx-site"]
-    end
-    q1[("Onyx job queue")]
-    a1 --> q1
-    q1 --> s1
-    s1 --- r1(["rig"])
+    a1["onyx"] -->|jobs via Onyx| s1["onyx-site"]
   end
   subgraph separate["Separate site"]
-    direction TB
-    subgraph laptop2["laptop"]
-      a2["onyx"]
-    end
-    q2[("Onyx job queue")]
-    subgraph lab["lab PC"]
-      s2["onyx-site"]
-    end
-    a2 --> q2
-    q2 --> s2
-    s2 --- r2(["rig"])
+    a2["laptop: onyx"] -->|jobs via Onyx| s2["lab PC: onyx-site"]
   end
 ```
 
