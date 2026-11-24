@@ -124,6 +124,7 @@ onyx research run onyx/research.json            # propose, test and learn until 
 onyx research steer onyx/research.json "try vectorising the inner loop"
 onyx research greedy onyx/research.json         # a one-agent baseline to compare a run with
 onyx research help                              # these, and the commands agents use in a run
+onyx research experiment --help                 # one of those commands' usage
 ```
 
 A run trades your sign-in for a key of its own, so its jobs are taken only by its own runner. Its state is kept in `.onyx-research/` in the repository (add it to `.gitignore`), so a run that stops picks up where it was. `fixtures/algotune` in this repo is a project ready to run.

@@ -34,7 +34,8 @@ up; run again, it resumes (--minutes: with that much more time to propose). Both
 that. steer tells the var-op something; plot prints the run's plot in the app (a lane per track,
 its score over time); limit shows or changes the run's time limit per experiment on an endpoint
 (a hard cutoff, sent with each experiment); greedy runs the one-agent baseline to compare a run with.
-Agents call the rest from their shells: onyx research help lists them. Needs a sign-in (onyx
+Agents call the rest from their shells: onyx research help lists them, and onyx research
+<command> --help shows one. Needs a sign-in (onyx
 login) and the config's coding agent (agent, claude by default), signed in.`
 
 /** The research commands, over these arguments (after `research`): the exit code. */
