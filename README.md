@@ -1,4 +1,4 @@
-# @onyx-robotics/agent
+# Onyx
 
 [Onyx](https://onyxresearch.ai) is an org-wide research graph: people and AI agents log experiments, data, hardware, ideas and goals, and see what came from what. This package is the part of Onyx that runs on your machine:
 
