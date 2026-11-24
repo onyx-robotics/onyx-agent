@@ -71,7 +71,7 @@ The machine with the hardware: the agent's own machine, or a lab PC next to the 
 - **The agent** (`onyx`) runs the research: a base agent studies your repository, a var-op proposes hypotheses, and workers test them by putting experiments on the queue.
 - **A site** (`onyx-site`) takes the experiments for its units off the queue, runs each with a driver on your hardware, and reports the metrics back. The agent downloads the result files from the site's file server.
 
-The agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment that needs no hardware doesn't need a site: the agent runs its driver itself.
+Apart from those downloads, the agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment that needs no hardware doesn't need a site: the agent runs its driver itself.
 
 ```mermaid
 flowchart LR
