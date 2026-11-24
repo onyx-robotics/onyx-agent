@@ -267,3 +267,22 @@ test("withdraw says so when the cancel didn't take: a worker has the task, or it
     expect(run.read<Board>("board.json")).toEqual(queuedBoard)
   }
 })
+
+test("<command> --help prints the command's usage, exit 0 (#255)", async () => {
+  const { calls } = fakeRun(() => ({}), proposeBoard)
+  for (const flag of ["--help", "-h"]) {
+    const r = await research("experiment", flag)
+    expect(r.code).toBe(0)
+    expect(r.out).toStartWith("onyx research experiment ")
+  }
+  expect(calls).toEqual([])
+})
+
+test("an unknown flag is a usage error with the command's usage, exit 2 (#255)", async () => {
+  const { calls } = fakeRun(() => ({}), proposeBoard)
+  const r = await research("insight", "--bogus", "x")
+  expect(r.code).toBe(2)
+  expect(r.out).toStartWith("usage: Unknown option '--bogus'")
+  expect(r.out).toContain("\nonyx research insight --claim")
+  expect(calls).toEqual([])
+})

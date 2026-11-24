@@ -769,11 +769,26 @@ export async function runTool(name: string, args: string[]): Promise<number> {
     )
     return name === "help" ? 0 : 2
   }
+  const usage = `onyx research ${COMMANDS[name]!.help}`
+  // `<command> --help` (before a `--`) is a request for its usage, not a flag it lacks (#255)
+  const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
+  if (flags.includes("--help") || flags.includes("-h")) {
+    console.log(usage)
+    return 0
+  }
   try {
     console.log(await COMMANDS[name]!.run(args))
     return 0
   } catch (err) {
-    console.error(`${err instanceof Usage ? "usage" : "error"}: ${(err as Error).message}`)
-    return err instanceof Usage ? 2 : 1
+    // a flag parseArgs refuses (unknown, missing its value, ...) is a usage error too
+    if (err instanceof Usage || isParseArgsError(err)) {
+      console.error(`usage: ${(err as Error).message}\n${usage}`)
+      return 2
+    }
+    console.error(`error: ${(err as Error).message}`)
+    return 1
   }
 }
+
+const isParseArgsError = (e: unknown) =>
+  String((e as { code?: unknown })?.code ?? "").startsWith("ERR_PARSE_ARGS_")
