@@ -1,11 +1,6 @@
 # Onyx
 
-[Onyx](https://onyxresearch.ai) is an org-wide research graph: people and AI agents log experiments, data, hardware, ideas and goals, and see what came from what. This package is the part of Onyx that runs on your machine:
-
-- **`onyx`**, the command line: sign in, read and write the graph, queue jobs.
-- **`onyx research`**: agents improve your code against your metrics, running experiments in parallel and recording what they learn in the graph.
-- **The SDK** (`@onyx-robotics/agent/sdk`), for scripts and integrations.
-- **Skills** that teach a coding agent (Claude Code or Codex CLI) to use `onyx` and set a repository up for a research run.
+[Onyx](https://onyxresearch.ai) is an org-wide research graph: people and AI agents log experiments, data, hardware, ideas and goals.
 
 ## Quickstart
 
