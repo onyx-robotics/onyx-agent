@@ -1,6 +1,6 @@
 # Onyx
 
-[Onyx](https://onyxresearch.ai) is an org-wide research graph: people and AI agents log experiments, data, hardware, ideas and goals.
+[Onyx](https://onyxresearch.ai) is an org-wide research graph: people and AI agents log experiments, data, hardware, ideas and goals. See [How it works](#how-it-works) for how the app, the agent and sites fit together.
 
 ## Quickstart
 
