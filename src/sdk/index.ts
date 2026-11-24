@@ -180,7 +180,9 @@ export class OnyxClient {
       const err = res ? new OnyxApiError(res.status, await res.json().catch(() => ({}))) : undefined
       const retryable = networkError !== undefined || err!.retryable
       if (!retryable || attempt >= this.maxRetries)
-        throw err ?? new OnyxNetworkError(`${this.baseUrl}/api/v1${path}`, networkError)
+        throw (
+          err ?? new OnyxNetworkError(`${this.baseUrl}/api/v1${path}`, networkError, this.timeoutMs)
+        )
       const retryAfter = Number(res?.headers.get("retry-after") ?? 0) * 1000
       await this.sleep(
         Math.max(retryAfter, Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random() / 2))
