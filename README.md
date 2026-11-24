@@ -65,42 +65,6 @@ The machine with the hardware: the agent's own machine, or a lab PC next to the 
 
 2. **Set it up**: write the site file, enrol, keep it running and add your drivers, following [docs/sites/SETUP.md](docs/sites/SETUP.md), or let your coding agent do it in step 3 above.
 
-## How it works
-
-- **The app** ([app.onyxresearch.ai](https://app.onyxresearch.ai)) holds your org's knowledge graph and its job queue. Runs, hypotheses, experiments and results all show up there.
-- **The agent** (`onyx`) runs the research: a base agent studies your repository, a var-op proposes hypotheses, and workers test them by putting experiments on the queue.
-- **A site** (`onyx-site`) takes the experiments for its units off the queue, runs each with a driver on your hardware, and reports the metrics back. The agent downloads the result files from the site's file server.
-
-Apart from those downloads, the agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment that needs no hardware doesn't need a site: the agent runs its driver itself.
-
-```mermaid
-flowchart LR
-  subgraph same["Same machine"]
-    direction TB
-    subgraph laptop1["laptop"]
-      a1["onyx"]
-      s1["onyx-site"]
-    end
-    q1[("Onyx job queue")]
-    a1 --> q1
-    q1 --> s1
-    s1 --- r1(["rig"])
-  end
-  subgraph separate["Separate site"]
-    direction TB
-    subgraph laptop2["laptop"]
-      a2["onyx"]
-    end
-    q2[("Onyx job queue")]
-    subgraph lab["lab PC"]
-      s2["onyx-site"]
-    end
-    a2 --> q2
-    q2 --> s2
-    s2 --- r2(["rig"])
-  end
-```
-
 ## Run research
 
 What your coding agent does in step 3 of the [Quickstart](#quickstart), by hand:
@@ -184,6 +148,42 @@ Writes are applied once however often they're retried. The SDK runs in Bun and i
 | An experiment ends `refused` | The site's `[policy] unit_types` or `[repos]` doesn't include it |
 | Results are refused | A metric isn't in `metrics` in `research.json`: add it and run again |
 | The base agent fails | Read `.onyx-research/<run name>/logs/base.log` |
+
+## How it works
+
+- **The app** ([app.onyxresearch.ai](https://app.onyxresearch.ai)) holds your org's knowledge graph and its job queue. Runs, hypotheses, experiments and results all show up there.
+- **The agent** (`onyx`) runs the research: a base agent studies your repository, a var-op proposes hypotheses, and workers test them by putting experiments on the queue.
+- **A site** (`onyx-site`) takes the experiments for its units off the queue, runs each with a driver on your hardware, and reports the metrics back. The agent downloads the result files from the site's file server.
+
+Apart from those downloads, the agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment that needs no hardware doesn't need a site: the agent runs its driver itself.
+
+```mermaid
+flowchart LR
+  subgraph same["Same machine"]
+    direction TB
+    subgraph laptop1["laptop"]
+      a1["onyx"]
+      s1["onyx-site"]
+    end
+    q1[("Onyx job queue")]
+    a1 --> q1
+    q1 --> s1
+    s1 --- r1(["rig"])
+  end
+  subgraph separate["Separate site"]
+    direction TB
+    subgraph laptop2["laptop"]
+      a2["onyx"]
+    end
+    q2[("Onyx job queue")]
+    subgraph lab["lab PC"]
+      s2["onyx-site"]
+    end
+    a2 --> q2
+    q2 --> s2
+    s2 --- r2(["rig"])
+  end
+```
 
 ## Develop
 
