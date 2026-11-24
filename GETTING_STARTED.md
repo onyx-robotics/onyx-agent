@@ -15,7 +15,7 @@ You can let your coding agent do most of it. Step 1 is yours (`onyx setup` also 
 ## 1. Install and sign in
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/onyx-robotics/onyx-agent/main/scripts/install.sh | sh   # the onyx binary for this machine, into ~/.local/bin
+curl -fsSL https://onyxresearch.ai/install.sh | bash   # the onyx binary for this machine, into ~/.local/bin
 onyx setup        # checks git and your coding agent, signs you in, installs the skills
 ```
 

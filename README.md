@@ -16,7 +16,7 @@ This installs `onyx` on the machine that runs the research: your laptop or a ser
 A machine with hardware (a rig, a bench, a GPU box) gets **onyx-site** instead, a separate install from PyPI that needs no `onyx`, Bun or Node: `uv tool install onyx-site` (Python 3.12 or later). [GETTING_STARTED.md](GETTING_STARTED.md#9-endpoints-on-other-machines-sites) sets one up. One machine can have both.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/onyx-robotics/onyx-agent/main/scripts/install.sh | sh
+curl -fsSL https://onyxresearch.ai/install.sh | bash
 ```
 
 A binary that needs neither Bun nor Node, for Linux or macOS (on Windows, WSL), x64 or arm64. It picks this machine's from the [releases](https://github.com/onyx-robotics/onyx-agent/releases), checks it against the release's `SHA256SUMS`, and puts it in `~/.local/bin` (`ONYX_INSTALL_DIR` for another folder, `ONYX_VERSION=v<version>` for another release). Run it again to update. Or download one yourself: `onyx-linux-x64`, `onyx-linux-arm64`, `onyx-darwin-x64` or `onyx-darwin-arm64`.
