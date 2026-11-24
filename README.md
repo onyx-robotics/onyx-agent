@@ -7,9 +7,9 @@
 - **The SDK** (`@onyx-robotics/agent/sdk`), for scripts and integrations.
 - **Skills** that teach a coding agent (Claude Code or Codex CLI) to use `onyx` and set a repository up for a research run.
 
-## Install
+## Quickstart
 
-There are two installs. The **agent** (`onyx`) goes on the machine that runs the research. A **site** (`onyx-site`) is only needed when experiments run on hardware or on another machine. Neither needs the other, and one machine can have both.
+There are two installs, each with its own requirements, and neither needs the other: the **agent** (`onyx`) on the machine that runs the research, and a **site** (`onyx-site`) on a machine with hardware, only for experiments on hardware or another machine. One machine can have both.
 
 ```mermaid
 flowchart LR
@@ -39,69 +39,68 @@ flowchart LR
   end
 ```
 
-`onyx` puts each experiment on your org's queue; `onyx-site` takes the ones for its units off it, runs them and reports back. Neither machine has to reach the other, except that the run downloads an experiment's result files from the site's file server (`public_url`). An experiment that needs no hardware doesn't need a site at all: `onyx` runs its driver itself (see [Run research](#run-research)).
-
 ### Agent
 
-On your laptop or a server. You need Linux or macOS (on Windows, WSL), git, a signed-in [Claude Code](https://claude.com/claude-code) or [Codex CLI](https://github.com/openai/codex), an account in an Onyx org, and a git repository with a remote you can push to.
+Your laptop or a server. It runs the `onyx` command and the run's agents.
 
-```bash
-curl -fsSL https://onyxresearch.ai/install.sh | bash
-onyx setup     # checks git and your coding agent, signs you in, installs the skills
-```
+**Requirements**
 
-The installer puts a standalone binary (no Bun or Node needed) in `~/.local/bin`, checked against the release's `SHA256SUMS`; run it again to update. `ONYX_INSTALL_DIR` picks another folder and `ONYX_VERSION=v<version>` another release, or download one from the [releases](https://github.com/onyx-robotics/onyx-agent/releases) yourself. `onyx setup` is safe to run again: it marks anything missing as `todo`, and after an upgrade it refreshes the skills.
+- Linux or macOS (on Windows, WSL)
+- git and curl
+- A coding agent, installed and signed in (Claude Code or Codex CLI)
+- An account in an Onyx org
+- A git repository with a remote you can push to
 
-From npm, for the SDK, or to run `onyx` on [Bun](https://bun.sh) 1.3.14 or later: `npm install -g @onyx-robotics/agent` (or `bun add -g @onyx-robotics/agent`).
+**Steps**
+
+1. **Install** the `onyx` command into `~/.local/bin` (run it again to update):
+
+   ```bash
+   curl -fsSL https://onyxresearch.ai/install.sh | bash
+   ```
+
+2. **Set up this machine**: checks git and your coding agent, signs you in, and installs the Onyx skills:
+
+   ```bash
+   onyx setup
+   ```
+
+3. **Set up the run with your coding agent.** In your repository, ask it to "set up an Onyx research run for this repository". With you, it writes `onyx/research.json` and a driver and guide for each endpoint, and checks each one. For hardware it also helps set up a [site](#site). [Run research](#run-research) has the same steps by hand.
+
+4. **Run it**:
+
+   ```bash
+   onyx research setup onyx/research.json   # the base agent studies the repository
+   onyx research run onyx/research.json     # agents propose and test changes until the minutes are up
+   ```
+
+   Watch it in the Onyx app. Ctrl+C stops it, and `run` again carries on.
 
 ### Site
 
-On the machine with the hardware: the agent's own machine, or a lab PC next to the rig. You need Linux or macOS, Python 3.12 or later with [uv](https://docs.astral.sh/uv/) (or pip), an ordinary user that can open the devices, HTTPS out to Onyx, and an org admin to approve the site.
+The machine with the hardware: the agent's own machine, or a lab PC next to the rig. It runs a run's experiments with a driver for each kind of unit, and needs no `onyx`, Bun or Node.
 
-```bash
-uv tool install onyx-site                              # or: pip install --user onyx-site
-onyx-site init --server https://app.onyxresearch.ai    # writes ~/.config/onyx-site/site.toml
-```
+**Requirements**
 
-Then describe your units in the site file. For an experiment that's a program in your repository, the shipped `local_program` driver runs it from the experiment's commit:
+- Linux or macOS
+- Python 3.12 or later, and [uv](https://docs.astral.sh/uv/) (or pip)
+- An ordinary user (no `sudo`) that can open the devices your drivers use
+- HTTPS out to Onyx
+- An Onyx org admin, to approve the site's enrolment
 
-```toml
-[files]
-bind = "0.0.0.0:7443"
-public_url = "https://bench.example.com:7443"   # reachable from the agent's machine
-# on the agent's own machine: bind = "127.0.0.1:7443", public_url = "http://localhost:7443", insecure_http = true
+**Steps**
 
-[policy]
-unit_types = ["solver.bench"]
+1. **Install** `onyx-site` from PyPI (`uv tool upgrade onyx-site` updates it):
 
-[repos.solver]
-url = "git@github.com:you/project.git"          # the run's remote, exactly as in research.json
-ssh_key = "keys/solver_ro"                       # a read-only deploy key
+   ```bash
+   uv tool install onyx-site   # or: pip install --user onyx-site
+   ```
 
-[drivers.bench]
-ref = "onyx_site.drivers.local_program:LocalProgram"
-instances = [{ id = "bench-1" }]
-[drivers.bench.config]
-unit_type = "solver.bench"
-command = ["python3", "onyx/endpoints/bench.py"]
-
-[unit_types."solver.bench"]
-driver = "bench"
-fidelity = "hardware"                            # or "sim"
-```
-
-The program writes its metrics to `$ONYX_OUT/metrics.json`, and everything else in `$ONYX_OUT` is kept as the experiment's files. Hardware that needs a long-lived connection gets a driver of its own ([docs/sites/DRIVERS.md](docs/sites/DRIVERS.md)).
-
-```bash
-onyx-site enrol    # an org admin approves the code it prints
-onyx-site run      # keep it running as a service
-```
-
-[docs/sites/SETUP.md](docs/sites/SETUP.md) has every step: the deploy key, TLS, running as a service, and writing and checking a driver. Your coding agent can also do this with you while it sets up the run.
+2. **Set it up**: write the site file, enrol, keep it running and add your drivers, following [docs/sites/SETUP.md](docs/sites/SETUP.md), or let your coding agent do it in step 3 above.
 
 ## Run research
 
-The quickest way: in your repository, ask your coding agent to "set up an Onyx research run for this repository". With you, it writes the files below and checks each one. By hand:
+What your coding agent does in step 3 of the [Quickstart](#quickstart), by hand:
 
 1. **Write an endpoint**: something that runs one experiment and reports its metrics. A driver (`onyx/endpoints/bench.py`) that runs in a checkout of the experiment's commit, ends with a line `METRICS {"solver.speedup": 3.2}` and exits 0, and a short guide (`onyx/endpoints/bench.md`) for the agents: what it measures, how long it takes, its rules. Run it once yourself.
 
@@ -180,6 +179,8 @@ onyx registry plan packs/acme.yaml --detailed-exitcode   # the org's vocabulary 
 Each org you sign in to has its own profile (`onyx org`, `onyx org use <slug>`, `--profile <slug>`), kept in `~/.config/onyx/config.json`; a sign-in lasts 30 days after its last use. `onyx login --url <url>` signs in to another server. In CI, set `ONYX_URL` and `ONYX_TOKEN` (a personal token or an API key).
 
 ## The SDK
+
+From npm (also the way to run `onyx` on [Bun](https://bun.sh) 1.3.14 or later): `npm install -g @onyx-robotics/agent`.
 
 ```ts
 import { OnyxClient } from "@onyx-robotics/agent/sdk"
