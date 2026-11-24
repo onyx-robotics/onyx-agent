@@ -31,15 +31,28 @@ export class OnyxApiError extends Error {
   }
 }
 
-/** The server couldn't be reached (down, unreachable, or too slow), after the client's retries. */
+/**
+ * No answer from the server, after the client's retries: it couldn't be reached (down or
+ * unreachable), or it was reached but didn't answer in time (`timedOut`), which says so rather
+ * than "couldn't reach" (#234).
+ */
 export class OnyxNetworkError extends Error {
+  readonly timedOut: boolean
+
   constructor(
     readonly url: string,
-    cause: unknown
+    cause: unknown,
+    timeoutMs?: number
   ) {
-    super(`couldn't reach ${new URL(url).origin}: ${(cause as Error)?.message ?? String(cause)}`, {
-      cause,
-    })
+    const timedOut = (cause as Error)?.name === "TimeoutError"
+    const origin = new URL(url).origin
+    super(
+      timedOut
+        ? `${origin} didn't answer${timeoutMs ? ` in ${timeoutMs / 1000} s` : " in time"} (timed out: slow or stuck, not refused)`
+        : `couldn't reach ${origin}: ${(cause as Error)?.message ?? String(cause)}`,
+      { cause }
+    )
     this.name = "OnyxNetworkError"
+    this.timedOut = timedOut
   }
 }
