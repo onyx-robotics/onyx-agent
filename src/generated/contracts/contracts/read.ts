@@ -5,7 +5,7 @@
 import { z } from "zod"
 
 import { GRAPH_ITEMS, GRAPH_ITEMS_MAX } from "../view/graph"
-import { nodeRef, viewSpec, viewWhere } from "../view/spec"
+import { BIG_DIM, nodeRef, viewSpec, viewWhere } from "../view/spec"
 import { TREE_LEVEL_MAX, TREE_MIN_RUNS, TREE_SPLITS_MAX } from "../view/tree-graph"
 import { plotPick, plotScope } from "./plots"
 
@@ -142,10 +142,11 @@ export type GraphAttentionQueryInput = z.input<typeof graphAttentionQuery>
 
 /**
  * The Graph's hypotheses and tracks, as it reads them (their names, how they stand, what they're
- * in and came of): the items, and the relations of theirs to read (keys).
+ * in and came of): the items, and the relations of theirs to read (keys). As many as a lane group
+ * shows: the org's tracks are read as one (`BIG_DIM`; a group shows every value up to it).
  */
 export const graphRecordsQuery = z.strictObject({
-  ids: z.array(z.guid()).min(1).max(200),
+  ids: z.array(z.guid()).min(1).max(BIG_DIM),
   rels: z.array(z.string().min(1)).min(1).max(10),
 })
 export type GraphRecordsQueryInput = z.input<typeof graphRecordsQuery>
