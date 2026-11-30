@@ -119,6 +119,37 @@ export const treeGraphQueueQuery = z.strictObject({
 })
 export type TreeGraphQueueQueryInput = z.input<typeof treeGraphQueueQuery>
 
+/**
+ * Who's on a campaign's work right now (the Graph's Agents and Units): the hypotheses and tracks
+ * (entity ids) to say it for.
+ */
+export const graphResourcesQuery = z.strictObject({
+  keys: z.array(z.guid()).min(1).max(500),
+})
+export type GraphResourcesQueryInput = z.input<typeof graphResourcesQuery>
+
+/**
+ * How much of who's time a campaign's rows have had (the Graph's Agents and Units, all along): each
+ * row's key and what it counts (a closed row: it and what's under it), hypothesis and track ids.
+ */
+export const graphAttentionQuery = z.strictObject({
+  rows: z
+    .array(z.strictObject({ key: z.guid(), members: z.array(z.guid()).min(1).max(500) }))
+    .min(1)
+    .max(500),
+})
+export type GraphAttentionQueryInput = z.input<typeof graphAttentionQuery>
+
+/**
+ * The Graph's hypotheses and tracks, as it reads them (their names, how they stand, what they're
+ * in and came of): the items, and the relations of theirs to read (keys).
+ */
+export const graphRecordsQuery = z.strictObject({
+  ids: z.array(z.guid()).min(1).max(200),
+  rels: z.array(z.string().min(1)).min(1).max(10),
+})
+export type GraphRecordsQueryInput = z.input<typeof graphRecordsQuery>
+
 /** What a flow's new items are, past what a delta says. */
 export const flowItemsQuery = z.strictObject({ ids: z.array(z.guid()).min(1).max(200) })
 
