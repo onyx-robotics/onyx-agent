@@ -5,7 +5,7 @@
 import { z } from "zod"
 
 import { GRAPH_ITEMS, GRAPH_ITEMS_MAX } from "../view/graph"
-import { nodeRef, viewSpec } from "../view/spec"
+import { nodeRef, viewSpec, viewWhere } from "../view/spec"
 import { TREE_LEVEL_MAX, TREE_MIN_RUNS, TREE_SPLITS_MAX } from "../view/tree-graph"
 import { plotPick, plotScope } from "./plots"
 
@@ -149,6 +149,24 @@ export const graphRecordsQuery = z.strictObject({
   rels: z.array(z.string().min(1)).min(1).max(10),
 })
 export type GraphRecordsQueryInput = z.input<typeof graphRecordsQuery>
+
+/**
+ * A campaign's Graph in one read (items/graph-campaign.ts): `to`, the day's end its reads end at.
+ * With `campaign` (one the page has listed: its conditions and tracks), that one; else the org's
+ * campaigns too, and the one asked for (`goal`), or the one worked on last.
+ */
+export const graphCampaignQuery = z.strictObject({
+  to: z.number().int().min(0),
+  goal: z.guid().nullable().default(null),
+  campaign: z
+    .strictObject({
+      toward: viewWhere,
+      // (the page reads a campaign through at most TRACKS_MOST of them: view/graph-campaign.ts)
+      tracks: z.array(z.guid()).max(50),
+    })
+    .optional(),
+})
+export type GraphCampaignQueryInput = z.input<typeof graphCampaignQuery>
 
 /** What a flow's new items are, past what a delta says. */
 export const flowItemsQuery = z.strictObject({ ids: z.array(z.guid()).min(1).max(200) })
