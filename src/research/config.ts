@@ -21,11 +21,28 @@ const endpoint = z.object({
   /** a short guide for workers: what a packet is, what it measures, how long it takes (repo path) */
   guide: z.string().min(1),
   /**
-   * the driver, run in a checkout of the experiment's commit with the packet's path appended. It
-   * prints its log; a last line `METRICS {json}` carries the metrics (property keys). Unused for a
-   * site's endpoint
+   * what runs one experiment: a command, run in a checkout of the experiment's commit with the
+   * packet's path appended. It prints its log, and what it writes to `$ONYX_OUT` is kept. With no
+   * `score`, it judges itself too: a last line `METRICS {json}` carries the metrics (property
+   * keys). Unused for a site's endpoint, whose driver runs the experiment
    */
+  run: z.string().default(""),
+  /** `run`, as older configs call it */
   driver: z.string().default(""),
+  /**
+   * what turns an experiment's record into metrics: a command, run as a job of its own after the
+   * run (docs/stages.md), in a checkout of the commit the measurement is taken from (never the
+   * experiment's own change). The record, everything the run left, is in `$ONYX_RECORD`; a last
+   * line `METRICS {json}` carries the metrics. A record can be scored again later, by a newer one
+   */
+  score: z.string().default(""),
+  /**
+   * another endpoint of this config every experiment here has to pass first (its `type`): the
+   * same commit and packet run there, and this endpoint's run waits for it and is never started
+   * if it fails. A simulator before hardware. What passing means is the gate's own `score`
+   * (a scorer that fails), or its run succeeding
+   */
+  gate: z.string().optional(),
   /**
    * run by a site (docs/jobs.md, "Personal runners": a site takes anyone's jobs, a run's too), not
    * by this run's supervisor: it doesn't offer the unit, the site fetches the experiment's commit
@@ -41,6 +58,9 @@ const endpoint = z.object({
    */
   timeoutS: z.number().int().min(10).max(86_400).default(1800),
 })
+
+/** an endpoint as written, with `run` under either of its names */
+const endpointRead = endpoint.transform((e) => ({ ...e, run: e.run || e.driver }))
 
 export const researchConfig = z.object({
   /** the run's name, and the campaign it's recorded under */
@@ -74,9 +94,17 @@ export const researchConfig = z.object({
     )
     .min(1),
   endpoints: z
-    .array(endpoint)
+    .array(endpointRead)
     .min(1)
-    .refine((eps) => eps.every((e) => e.site || e.driver), "an endpoint needs a driver, or site"),
+    .refine((eps) => eps.every((e) => e.site || e.run), "an endpoint needs a run command, or site")
+    .refine(
+      (eps) =>
+        eps.every((e) => {
+          const g = e.gate === undefined ? undefined : eps.find((x) => x.type === e.gate)
+          return e.gate === undefined || (g !== undefined && g !== e && g.gate === undefined)
+        }),
+      "an endpoint's gate is another endpoint of this config, which has no gate of its own"
+    ),
   /**
    * the coding agent the run's agents are sessions of, signed in on this machine: one of
    * AGENT_CLIS (claude: Claude Code)

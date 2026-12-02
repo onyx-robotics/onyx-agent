@@ -17,7 +17,7 @@ import { changedPaths, commitAndPush, measurementOf } from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
-import { COMPUTE } from "./site"
+import { experimentJobs } from "./stages"
 import { runFromEnv, type ExperimentResult, type RunDir } from "./state"
 
 export interface Board {
@@ -569,38 +569,37 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         if (x.phase !== "done")
           for (const p of e.run.read<string[]>(`workers/${x.task}/pending.json`) ?? [])
             if (!s.results[p]) inFlight++
-      await e.onyx.submitJobs([
-        {
-          id,
-          type: "experiment",
-          // an endpoint with a driver command runs on this machine's site's compute,
-          // which reads the command from the commit; a site's endpoint, on a unit of its own type
-          on: ep.site ? ep.type : COMPUTE,
-          priority: -inFlight,
-          name: o.m.slice(0, 500),
-          summary: o.m.slice(0, 4000),
-          props: {
-            git_sha: commit,
-            branch: w.branch,
-            base_commit: w.baseCommit,
-            packet: o.packet ?? null,
-            kind,
-            measurement,
-            time_limit_s: timeLimit,
-            endpoint: ep.type,
-            // what a site fetches (python/site-runner, "Writing a driver"); the ref for remotes
-            // that refuse fetching by sha
-            git: { url: e.cfg.remote, commit, ref: w.branch },
-          },
-          links: [
-            { rel: "tests", dst: w.hypothesis },
-            { rel: "performed_by", dst: e.agent },
-          ],
-          createdBy: e.agent,
-        },
-      ])
+      // what the experiment is made of (stages.ts): its run, its scoring when the endpoint has a
+      // scorer, and the same commit through the endpoint's gate first when it has one. An endpoint
+      // with a run command runs on this machine's site's compute, which reads the command from
+      // the commit; a site's endpoint, on a unit of its own type
+      const jobs = experimentJobs({
+        id,
+        endpoint: ep,
+        endpoints: e.cfg.endpoints,
+        remote: e.cfg.remote,
+        commit,
+        branch: w.branch,
+        // judged by the measurement it started from; a measurement hypothesis, by its own
+        scorer: w.measurement ? commit : w.baseCommit,
+        timeLimits: timeLimits(e.run, e.cfg),
+        name: o.m.slice(0, 500),
+        summary: o.m.slice(0, 4000),
+        props: { base_commit: w.baseCommit, packet: o.packet ?? null, kind, measurement },
+        priority: -inFlight,
+        links: [
+          { rel: "tests", dst: w.hypothesis },
+          { rel: "performed_by", dst: e.agent },
+        ],
+        createdBy: e.agent,
+        newId: () => e.onyx.newId(),
+      })
+      await e.onyx.submitJobs(jobs)
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
-      return `experiment ${id} queued on ${ep.type} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s. End your turn now: you'll be resumed with its result.`
+      const path = [ep.gate ? `after it passes on ${ep.gate}` : "", ep.score ? "then scored" : ""]
+        .filter(Boolean)
+        .join(", ")
+      return `experiment ${id} queued on ${ep.type}${path ? ` (${path})` : ""} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s. End your turn now: you'll be resumed with its result.`
     },
   },
 

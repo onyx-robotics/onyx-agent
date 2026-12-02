@@ -92,7 +92,8 @@ What your coding agent does in step 2 of the [Quickstart](#quickstart), by hand:
 2. **Write `onyx/research.json`**, like [this example](docs/examples/research.json).
 
    - Name types and metrics `<namespace>.<name>`, and list every metric an endpoint reports (each can have a `label` and `unit`): the run adds the ones your org doesn't have to its registry.
-   - An endpoint on a site has `"site": true` instead of a `driver`.
+   - An endpoint on a site has `"site": true` instead of a `run` command (`driver`, in older configs).
+   - `score` on an endpoint is a command that turns what the run left (`$ONYX_RECORD`) into the metrics, as a step of its own after the run: use it when a driver runs the experiment, or to be able to score a run again later. `gate` names another endpoint every experiment has to pass first: a simulator before hardware.
    - Optional: `capacity` and `timeoutS` per endpoint, `baseBranch`, `experimentsPerTask`, `agent` (`claude`, the default, or `codex`; changing it needs `setup` again) and `models` per role.
 
    Add `.onyx-research/` to `.gitignore`, then commit and push.

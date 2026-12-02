@@ -456,7 +456,8 @@ export class Supervisor {
    * experiments off the queue itself. A run whose endpoints are all another machine's has none.
    */
   private startSite() {
-    const own = this.cfg.endpoints.filter((e) => !e.site)
+    // an endpoint that's scored needs it too: a scoring runs on this machine's compute
+    const own = this.cfg.endpoints.filter((e) => !e.site || e.score)
     if (!own.length) return
     const was = this.siteSlots
     const site = ensureSite(signIn(), (m) => this.log(m))
@@ -1046,19 +1047,48 @@ export class Supervisor {
     })
     // this machine's own site: its files are on this disk, in the folder the site said, and are
     // read there (it has no file server). Another machine's are downloaded
-    const here =
-      listed.site !== null && listed.site.id === this.siteId && listed.dir !== null
-        ? listed.dir
-        : null
+    const local = (l: JobFiles) =>
+      l.site !== null && l.site.id === this.siteId && l.dir !== null ? l.dir : null
+    const here = local(listed)
     // a site's files are listed as soon as it ends, but its metrics only once the fold records
     // them: a success without metrics waits for them (a driver that sends none waits it out)
     if (ok && !Object.keys(metrics).length && looks < SITE_METRIC_LOOKS) return
     seen.delete(id)
     const why = ok ? "" : `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
     const filesDir = join(this.experimentsDir(task), short(id))
-    const files = here ? copyFiles(here, filesDir) : await this.download(id, listed.files, filesDir)
-    const log = files.includes(SITE_LOG) ? readFileSync(join(filesDir, SITE_LOG), "utf8") : ""
-    const tail = typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log
+    const into = async (job: string, l: JobFiles | null, sub: string) => {
+      l ??= await this.onyx.jobFiles(job).catch(() => ({ site: null, dir: null, files: [] }))
+      const dir = join(filesDir, sub)
+      const at = local(l)
+      const got = at ? copyFiles(at, dir) : await this.download(job, l.files, dir)
+      return got.map((f) => (sub ? `${sub}/${f}` : f))
+    }
+    // an experiment in stages (stages.ts): what its run left, the record, is the experiment's
+    // files, with its scoring's beside them (score/); and, when it didn't succeed, its gate's
+    // (gate/), since that may be why
+    const run = typeof props.run === "string" ? props.run : null
+    const files = run
+      ? [...(await into(run, null, "")), ...(await into(id, listed, "score"))]
+      : await into(id, listed, "")
+    let gateLine = ""
+    if (!ok && typeof props.gate === "string") {
+      const gate = await this.stageSummary(props.gate).catch(() => null)
+      if (gate) {
+        if (gate.run) files.push(...(await into(gate.run, null, "gate")))
+        files.push(...(await into(props.gate, null, gate.run ? "gate/score" : "gate")))
+        gateLine = `its gate (${gate.endpoint}): ${gate.outcome ?? "not ended"}${gate.why ? `, ${gate.why}` : ""} ${JSON.stringify(gate.metrics)}\n`
+      }
+    }
+    // the log that says what happened: the stage that failed, when the experiment ended with what
+    // it waited on; else its own (its scoring's, for one that's scored)
+    const waited = !ok && (job.reason ?? "").startsWith("what it waited on")
+    const logs = waited
+      ? [...(run ? [SITE_LOG] : []), `gate/score/${SITE_LOG}`, `gate/${SITE_LOG}`]
+      : [run ? `score/${SITE_LOG}` : SITE_LOG]
+    const logAt = logs.find((f) => files.includes(f))
+    const log = logAt ? readFileSync(join(filesDir, logAt), "utf8") : ""
+    const tail =
+      gateLine + (typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log)
     this.state.results[id] = {
       id,
       task,
@@ -1078,6 +1108,26 @@ export class Supervisor {
     this.log(
       `experiment ${short(id)} ended on ${here ? "this machine's site" : (listed.site?.name ?? "a site")}: ${job.outcome} ${JSON.stringify(metrics)}, ${files.length} files`
     )
+  }
+
+  /** A stage that is an experiment of its own (a gate): how it ended, and its numbers. */
+  private async stageSummary(id: string) {
+    const job = (await this.onyx.getJob(id)) as {
+      outcome: string | null
+      failure: string | null
+      reason: string | null
+    }
+    const item = (await this.onyx.getEntity(id)) as {
+      props: Record<string, unknown>
+      metrics: { property: string; value: number }[]
+    }
+    return {
+      endpoint: String(item.props?.endpoint ?? "its endpoint"),
+      run: typeof item.props?.run === "string" ? item.props.run : null,
+      outcome: job.outcome,
+      why: job.outcome === "succeeded" ? "" : `${job.failure ?? "failed"}: ${job.reason ?? ""}`,
+      metrics: Object.fromEntries((item.metrics ?? []).map((m) => [m.property, m.value])),
+    }
   }
 
   /**

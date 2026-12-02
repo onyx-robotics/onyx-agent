@@ -20,7 +20,8 @@ import { loadConfig, modelFor } from "./config"
 import { addWorktree, commitAndPush, ensureClone, git, resolveCommit } from "./git"
 import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
 import { preflight } from "./preflight"
-import { COMPUTE, ensureSite } from "./site"
+import { ensureSite } from "./site"
+import { experimentJobs } from "./stages"
 import { baseSession } from "./state"
 import { runDirFor } from "./supervisor"
 
@@ -65,22 +66,22 @@ export async function runGreedy(cfgPath: string, argv: string[]) {
     const key = await exchangeRunKey(`${cfg.name} (greedy baseline)`, WORK_SCOPE)
     const onyx = new OnyxClient({ baseUrl: key.url, token: key.token })
     const id = onyx.newId()
-    await onyx.submitJobs([
-      {
+    await onyx.submitJobs(
+      experimentJobs({
         id,
-        type: "experiment",
-        on: ep.site ? ep.type : COMPUTE,
+        endpoint: ep,
+        endpoints: cfg.endpoints,
+        remote: cfg.remote,
+        commit,
+        branch: ref,
+        // the baseline is judged by the measurement it started from
+        scorer: base,
+        timeLimits: { [ep.type]: ep.timeoutS },
         name: `greedy baseline at ${commit.slice(0, 10)}`,
-        props: {
-          git_sha: commit,
-          branch: ref,
-          kind: "measure",
-          time_limit_s: ep.timeoutS,
-          endpoint: ep.type,
-          git: { url: cfg.remote, commit, ref },
-        },
-      },
-    ])
+        props: { kind: "measure" },
+        newId: () => onyx.newId(),
+      })
+    )
     let job: { attempt: number; state: string; outcome: string | null }
     do {
       await Bun.sleep(2000)
