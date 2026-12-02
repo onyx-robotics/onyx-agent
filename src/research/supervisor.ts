@@ -56,7 +56,7 @@ import {
   type WorkerState,
 } from "./state"
 import { selfCommand, shellQuote } from "./self"
-import { ensureSite } from "./site"
+import { COMPUTE, ensureSite } from "./site"
 import { boardText, relatedText, type Board } from "./tools"
 
 export const slug = (s: string) =>
@@ -142,7 +142,23 @@ export function writeShim(run: RunDir, self = selfCommand()) {
 
 /** The config's endpoint types and metrics, in the org's registry (what's there stays as it is). */
 async function declareVocabulary(onyx: OnyxClient, cfg: ResearchConfig, log: (m: string) => void) {
-  const { added } = await onyx.extendRegistry(vocabularyOf(cfg))
+  const mine = vocabularyOf(cfg)
+  // and compute, which every experiment's scoring runs on: a site that offers it (its slots) is
+  // refused by an org that doesn't have the type, and only a personal site's making declares it
+  const { added } = await onyx.extendRegistry({
+    ...mine,
+    types: [
+      ...mine.types,
+      {
+        key: COMPUTE,
+        kind: "asset" as const,
+        parent: "research_endpoint",
+        label: "Compute",
+        description:
+          "Compute for research experiments: a slot on a computer. It runs an experiment's endpoint, and its scoring, the way the experiment's commit says, in its onyx/research.json.",
+      },
+    ],
+  })
   if (added.length) log(`added to the org's registry: ${added.join(", ")}`)
   return added
 }

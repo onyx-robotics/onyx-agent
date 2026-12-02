@@ -569,7 +569,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         if (x.phase !== "done")
           for (const p of e.run.read<string[]>(`workers/${x.task}/pending.json`) ?? [])
             if (!s.results[p]) inFlight++
-      // what the experiment is made of (stages.ts): its run, its scoring when the endpoint has a
+      // what the experiment is made of (stages.ts): its run, its scoring by the endpoint's
       // scorer, and the same commit through the endpoint's gate first when it has one. An endpoint
       // with a run command runs on this machine's site's compute, which reads the command from
       // the commit; a site's endpoint, on a unit of its own type

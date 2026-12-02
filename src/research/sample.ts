@@ -86,7 +86,12 @@ export async function sample(cfgPath: string, argv: string[]): Promise<number> {
     await Bun.sleep(1000)
     job = (await onyx.getJob(id)) as typeof job
   } while (job.state !== "ended")
-  const listed = await onyx.jobFiles(id)
+  // the end can be visible a moment before the app has recorded where its files are: look again
+  let listed = await onyx.jobFiles(id)
+  for (let i = 0; i < 20 && listed.site === null; i++) {
+    await Bun.sleep(500)
+    listed = await onyx.jobFiles(id)
+  }
   if (listed.dir === null || listed.site === null || listed.site.id !== site.id) {
     console.error(
       `it ended ${job.outcome}, on ${listed.site?.name ?? "a site"}: its files are on that machine, not this one (${listed.files.length} of them). Copy them here and name the folder with onyx research score --record`
