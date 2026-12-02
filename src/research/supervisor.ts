@@ -1,12 +1,14 @@
 /**
  * The supervisor (docs/research.md, "The queue"): plain code on the user's machine. It sets a
- * run up (the base agent studies the repository), then is two runners in one (docs/jobs.md): one
- * offering worker slots, which runs a worker's turn for each worker_task it's given, and one
- * offering the project's endpoints, which runs experiments. Between them it wakes the var-op, and
- * puts a worker whose experiments have ended back in the queue for its next turn.
+ * run up (the base agent studies the repository), then is a runner (docs/jobs.md) offering worker
+ * slots, which runs a worker's turn for each worker_task it's given. It runs no experiment: those
+ * run on a site, this machine's own (site.ts: started here, for the endpoints with a driver
+ * command) or another machine's, and their results are read from the platform. Between turns it
+ * wakes the var-op, and puts a worker whose experiments have ended back in the queue.
  */
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -15,9 +17,13 @@ import {
   writeFileSync,
 } from "node:fs"
 import { hostname } from "node:os"
-import { dirname, join, normalize } from "node:path"
+import { dirname, join, normalize, relative } from "node:path"
 
-import { JOB_PRIORITY_MAX, type RunnerAssignment } from "../generated/contracts/contracts"
+import {
+  JOB_PRIORITY_MAX,
+  type JobFiles,
+  type RunnerAssignment,
+} from "../generated/contracts/contracts"
 import type { OnyxClient } from "../sdk"
 
 import { readOnlyTools, runAgent, workerTools } from "./agents"
@@ -28,9 +34,17 @@ import {
   type ResearchConfig,
   vocabularyOf,
 } from "./config"
-import { addWorktree, checkout, ensureClone, resolveCommit } from "./git"
+import { addWorktree, ensureClone, resolveCommit } from "./git"
 import { limitsText, setTimeLimit, timeLimits } from "./limits"
-import { agentItem, client, RENEW_EVERY_MS, renewRunKey, upsert } from "./platform"
+import {
+  agentItem,
+  client,
+  RENEW_EVERY_MS,
+  renewRunKey,
+  runnerClient,
+  signIn,
+  upsert,
+} from "./platform"
 import { preflight } from "./preflight"
 import { basePrompt, varopPrompt, workerPrompt } from "./prompts"
 import {
@@ -42,6 +56,7 @@ import {
   type WorkerState,
 } from "./state"
 import { selfCommand, shellQuote } from "./self"
+import { ensureSite } from "./site"
 import { boardText, relatedText, type Board } from "./tools"
 
 const slug = (s: string) =>
@@ -213,6 +228,13 @@ export class Supervisor {
   private get onyx(): OnyxClient {
     return client(this.run.dir)
   }
+  /**
+   * the SDK with the run's runner key, which claims the run's jobs and reports their ends: kept
+   * where the run's agents can't read it, and the only key of the run's that can
+   */
+  private get runnerOnyx(): OnyxClient {
+    return runnerClient(this.run.dir, slug(this.cfg.name))
+  }
   private readonly repo: string
   private readonly journal = new Map<string, HeldJob>()
   private outbox: Record<string, unknown>[] = []
@@ -232,8 +254,10 @@ export class Supervisor {
   /** the queue's new hypotheses were cancelled at the deadline: slots now only take later turns */
   private queueClosed = false
   private readonly instance = `research-${hostname()}`
-  /** the experiments it's running itself: their process groups */
-  private readonly procs = new Set<number>()
+  /** how many experiments this machine's site runs at a time, for the endpoints with a driver command (0: none) */
+  private siteSlots = 0
+  /** this machine's site, as the app knows it: its experiments' files are on this disk */
+  private siteId: string | null = null
 
   constructor(
     private readonly cfg: LoadedConfig,
@@ -278,10 +302,7 @@ export class Supervisor {
       // a run from before the journal was kept: its unfinished workers are what it held
       const open = Object.values(this.state.workers).filter((w) => w.phase !== "done")
       held = Object.fromEntries(
-        open.map((w, i) => [
-          w.task,
-          { attempt: w.attempt, kind: "task" as const, unit: `worker-${i + 1}` },
-        ])
+        open.map((w, i) => [w.task, { attempt: w.attempt, unit: `worker-${i + 1}` }])
       )
     }
     const all = Object.entries(held)
@@ -295,12 +316,8 @@ export class Supervisor {
     const entries = all.filter(([, h]) => !h.report)
     for (const [id, h] of entries) this.hold(id, h)
     for (const [id, h] of entries) {
-      const carry =
-        h.kind === "experiment"
-          ? this.runExperiment({ id, unit: h.unit, props: h.props ?? {} })
-          : this.resumeWorker(id, h)
-      this.track(carry).catch((e: Error) => {
-        this.log(`${h.kind} ${short(id)} couldn't resume: ${e.message}`)
+      this.track(this.resumeWorker(id, h)).catch((e: Error) => {
+        this.log(`turn ${short(id)} couldn't resume: ${e.message}`)
         this.end(id, "failed", {
           failure: "infra",
           reason: `couldn't resume: ${e.message}`.slice(0, 900),
@@ -370,6 +387,12 @@ export class Supervisor {
     while (!this.done()) {
       if (Date.now() >= next) {
         next = Date.now() + RENEW_EVERY_MS
+        // the site is the machine's and outlives runs, but one stopped meanwhile is started again
+        try {
+          this.startSite()
+        } catch (e) {
+          this.log(`this machine's site: ${(e as Error).message}`)
+        }
         await renewRunKey(this.run.dir, slug(this.cfg.name)).catch((e: Error) =>
           this.log(`renewing the run key: ${e.message}`)
         )
@@ -412,6 +435,7 @@ export class Supervisor {
     await renewRunKey(this.run.dir, slug(this.cfg.name))
     // the config may have changed since setup: a new metric, another endpoint
     await declareVocabulary(this.onyx, this.cfg, (m) => this.log(m))
+    this.startSite()
     await this.resume()
     this.log(
       `run "${this.cfg.name}": ${this.cfg.workers} workers, proposing until ${new Date(this.state.deadline).toISOString().slice(11, 19)}`
@@ -426,6 +450,24 @@ export class Supervisor {
     this.log("stopped.")
   }
 
+  /**
+   * This machine's site, for the endpoints with a driver command: brought up if it isn't running
+   * (site.ts), and left running after the run, since it is the machine's. It takes the run's
+   * experiments off the queue itself. A run whose endpoints are all another machine's has none.
+   */
+  private startSite() {
+    const own = this.cfg.endpoints.filter((e) => !e.site)
+    if (!own.length) return
+    const was = this.siteSlots
+    const site = ensureSite(signIn(), (m) => this.log(m))
+    this.siteSlots = site.slots
+    this.siteId = site.id
+    if (was !== this.siteSlots)
+      this.log(
+        `this machine's site runs ${own.map((e) => `${e.type} (${e.capacity} at once)`).join(", ")}, ${this.siteSlots} experiments at a time, taking the run's experiments off the queue itself`
+      )
+  }
+
   // ------------------------------------------------------------ runner
 
   private slotKeys() {
@@ -438,7 +480,6 @@ export class Supervisor {
    * Past the deadline, once the hypotheses still queued are cancelled, slots take only later turns.
    */
   private units(): { key: string; type: string; name: string; capacity: number; free: number }[] {
-    const busy = (k: string) => this.running.get(k) ?? 0
     // Backpressure: past EXPERIMENT_BACKLOG times the endpoints' capacity in experiments queued and
     // not ended, slots take no turn until some end. A worker waiting on its experiments holds no
     // slot, so without it each free slot starts another hypothesis whose experiments join the line:
@@ -454,16 +495,6 @@ export class Supervisor {
         capacity: 1,
         free: offering && !this.slots.has(key) ? 1 : 0,
       })),
-      // a site's endpoints are the site's to offer
-      ...this.cfg.endpoints
-        .filter((e) => !e.site)
-        .map((e) => ({
-          key: e.type,
-          type: e.type,
-          name: `${hostname()} ${e.label}`,
-          capacity: e.capacity,
-          free: Math.max(0, e.capacity - busy(e.type)),
-        })),
     ]
   }
 
@@ -526,7 +557,7 @@ export class Supervisor {
       const sent = this.outbox
       this.outbox = []
       try {
-        const res = await this.onyx.runnerSync({
+        const res = await this.runnerOnyx.runnerSync({
           instance: this.instance,
           version: "research-0.1",
           units: this.units(),
@@ -539,34 +570,29 @@ export class Supervisor {
         for (const id of [...res.stale, ...res.cancel]) {
           // a queued task the var-op withdrew, or one gone elsewhere: nothing of ours runs it yet
           const h = this.journal.get(id)
-          if (h?.kind === "task" && this.state.workers[h.worker ?? id]?.turnJob !== id)
-            this.end(id, "cancelled")
+          if (h && this.state.workers[h.worker ?? id]?.turnJob !== id) this.end(id, "cancelled")
         }
         for (const a of res.assign) {
           if (this.journal.has(a.id)) continue
-          const kind = a.type === "worker_task" ? "task" : "experiment"
+          // it offers only worker slots, so it's given only turns
+          if (a.type !== "worker_task") {
+            this.log(`given ${a.type} ${short(a.id)}, which isn't a worker's turn: not run`)
+            continue
+          }
           // a worker's later turn names the worker it continues; a first turn is a new worker
-          const worker =
-            kind === "task" && typeof a.props.continues === "string" ? a.props.continues : a.id
+          const worker = typeof a.props.continues === "string" ? a.props.continues : a.id
           this.hold(a.id, {
             attempt: a.attempt,
-            kind,
             unit: a.unit,
-            ...(kind === "experiment" ? { props: a.props } : {}),
             ...(worker !== a.id ? { worker } : {}),
           })
           // a turn has its slot from now: setting a worker up takes seconds, and a slot still
           // offered meanwhile would be given a second task (and the platform would show both there)
-          if (kind === "task") this.slots.set(a.unit, worker)
-          const work =
-            kind === "experiment"
-              ? this.runExperiment(a)
-              : worker === a.id
-                ? this.startWorker(a)
-                : this.continueWorker(a, worker)
+          this.slots.set(a.unit, worker)
+          const work = worker === a.id ? this.startWorker(a) : this.continueWorker(a, worker)
           this.track(work).catch((e: Error) => {
             if (this.slots.get(a.unit) === worker) this.slots.delete(a.unit)
-            this.log(`${kind} ${short(a.id)} failed: ${e.message}`)
+            this.log(`turn ${short(a.id)} failed: ${e.message}`)
             this.end(a.id, "failed", { failure: "infra", reason: e.message.slice(0, 900) })
           })
         }
@@ -578,10 +604,8 @@ export class Supervisor {
       }
       await sleep(wait)
     }
-    // the run is over (a stop, or the grace period gone): what's still running is cut short now,
-    // the experiments this runs itself too (each in its own process group: see runExperiment)
+    // the run is over (a stop, or the grace period gone): what's still running is cut short now
     this.halt.abort()
-    for (const pid of this.procs) killGroup(pid)
     // a stop has cut the agents' turns short: let them settle, so what they end is reported below
     // (a site's experiment still running isn't waited for: a restart picks it back up)
     await Promise.race([Promise.allSettled([...this.inflight]), sleep(SETTLE_MS)])
@@ -615,7 +639,7 @@ export class Supervisor {
     // journal, as in any sync
     const sent = this.outbox
     this.outbox = []
-    await this.onyx
+    await this.runnerOnyx
       .runnerSync({
         instance: this.instance,
         units: this.units(),
@@ -969,102 +993,11 @@ export class Supervisor {
 
   // ------------------------------------------------------------ endpoints
 
-  private async runExperiment(a: Pick<RunnerAssignment, "id" | "unit" | "props">) {
-    this.started(a.id)
-    const ep = this.cfg.endpoints.find((e) => e.type === a.unit)
-    if (!ep) throw new Error(`no endpoint ${a.unit}`)
-    const commit = String(a.props.git_sha)
-    const branch = String(a.props.branch)
-    const dir = this.run.path("checkouts", short(a.id))
-    checkout(this.cfg.remote, dir, branch, commit)
-    const logPath = this.run.path("logs", `${a.id}.log`)
-    const cmd = `${ep.driver}${a.props.packet ? ` ${JSON.stringify(String(a.props.packet))}` : ""}`
-    this.log(`experiment ${short(a.id)} on ${ep.type} at ${commit.slice(0, 10)}`)
-    // its own process group, so the time limit (or the run's end) ends what the driver started too
-    const proc = Bun.spawn(["sh", "-c", `${cmd} 2>&1`], {
-      cwd: dir,
-      stdout: "pipe",
-      detached: true,
-    })
-    this.procs.add(proc.pid)
-    // the campaign's time limit, sent with the experiment: a hard cutoff
-    const limitS = typeof a.props.time_limit_s === "number" ? a.props.time_limit_s : ep.timeoutS
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      killGroup(proc.pid)
-    }, limitS * 1000)
-    const out = await new Response(proc.stdout).text()
-    await proc.exited
-    clearTimeout(timer)
-    this.procs.delete(proc.pid)
-    writeFileSync(logPath, out)
-    rmSync(dir, { recursive: true, force: true })
-    const line = out
-      .split("\n")
-      .reverse()
-      .find((l) => l.startsWith("METRICS "))
-    let measured: Record<string, unknown> = {}
-    try {
-      measured = line ? (JSON.parse(line.slice("METRICS ".length)) as Record<string, unknown>) : {}
-    } catch {
-      measured = {}
-    }
-    const declared = new Set(this.cfg.metrics.map((m) => m.key))
-    const metrics: Record<string, number> = {}
-    const other: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(measured))
-      if (declared.has(k) && typeof v === "number" && Number.isFinite(v)) metrics[k] = v
-      else other[k] = v
-    const ok = proc.exitCode === 0 && Object.keys(metrics).length > 0
-    const tail = out.slice(-LOG_TAIL)
-    const task =
-      Object.values(this.state.workers).find((w) => this.pendingOf(w.task).includes(a.id))?.task ??
-      ""
-    this.state.results[a.id] = {
-      id: a.id,
-      task,
-      endpoint: ep.type,
-      commit,
-      status: ok ? "succeeded" : "failed",
-      outcome: ok ? "succeeded" : "failed",
-      metrics,
-      kind: String(a.props.kind ?? "measure"),
-      ...(typeof a.props.measurement === "string" ? { measurement: a.props.measurement } : {}),
-      logTail: tail,
-      endedAt: Date.now(),
-    }
-    this.save()
-    this.end(a.id, ok ? "succeeded" : "failed", {
-      ...(ok
-        ? {}
-        : {
-            failure: "job",
-            reason: timedOut
-              ? `stopped at its time limit (${limitS} s)`
-              : proc.exitCode === 0
-                ? "the driver reported no metrics"
-                : `the driver exited ${proc.exitCode}`,
-          }),
-      props: {
-        log_tail: tail.slice(-8000),
-        ...(Object.keys(other).length ? { measured: JSON.stringify(other).slice(0, 4000) } : {}),
-      },
-      ...(Object.keys(metrics).length ? { metrics: [{ values: metrics }] } : {}),
-      refs: [
-        { system: "file", locator: `file://${hostname()}${logPath}`, mediaType: "text/plain" },
-      ],
-    })
-    this.log(`experiment ${short(a.id)} ${ok ? "succeeded" : "failed"} ${JSON.stringify(metrics)}`)
-  }
-
   /**
-   * Experiments a site runs (an endpoint with `site`) end on the site, so their results come from
-   * the platform: each pending one is looked up until it has ended and its record has its metrics.
-   * Experiments this supervisor runs itself are in its journal, and record their own results.
+   * Experiments end on a site (this machine's own, or another's), so their results come from the
+   * platform: each pending one is looked up until it has ended and its record has its metrics.
    */
   private async siteLoop() {
-    if (!this.cfg.endpoints.some((e) => e.site)) return
     const seen = new Map<string, number>() // ended, but its record not yet complete: looks so far
     while (!this.done()) {
       for (const w of Object.values(this.state.workers)) {
@@ -1082,6 +1015,7 @@ export class Supervisor {
 
   private async siteResult(id: string, task: string, seen: Map<string, number>) {
     const job = (await this.onyx.getJob(id)) as {
+      attempt: number
       state: string
       outcome: string | null
       failure: string | null
@@ -1108,15 +1042,21 @@ export class Supervisor {
     seen.set(id, looks)
     const listed = await this.onyx.jobFiles(id).catch((e: Error) => {
       this.log(`experiment ${short(id)}: its files: ${e.message}`)
-      return { files: [] }
+      return { site: null, dir: null, files: [] } as JobFiles
     })
+    // this machine's own site: its files are on this disk, in the folder the site said, and are
+    // read there (it has no file server). Another machine's are downloaded
+    const here =
+      listed.site !== null && listed.site.id === this.siteId && listed.dir !== null
+        ? listed.dir
+        : null
     // a site's files are listed as soon as it ends, but its metrics only once the fold records
     // them: a success without metrics waits for them (a driver that sends none waits it out)
     if (ok && !Object.keys(metrics).length && looks < SITE_METRIC_LOOKS) return
     seen.delete(id)
     const why = ok ? "" : `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
     const filesDir = join(this.experimentsDir(task), short(id))
-    const files = await this.download(id, listed.files, filesDir)
+    const files = here ? copyFiles(here, filesDir) : await this.download(id, listed.files, filesDir)
     const log = files.includes(SITE_LOG) ? readFileSync(join(filesDir, SITE_LOG), "utf8") : ""
     const tail = typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log
     this.state.results[id] = {
@@ -1136,7 +1076,7 @@ export class Supervisor {
     }
     this.save()
     this.log(
-      `experiment ${short(id)} ended on a site: ${job.outcome} ${JSON.stringify(metrics)}, ${files.length} files`
+      `experiment ${short(id)} ended on ${here ? "this machine's site" : (listed.site?.name ?? "a site")}: ${job.outcome} ${JSON.stringify(metrics)}, ${files.length} files`
     )
   }
 
@@ -1147,7 +1087,7 @@ export class Supervisor {
    */
   private async download(
     id: string,
-    list: { path: string; sizeBytes: number | null; url: string }[],
+    list: { path: string; sizeBytes: number | null; url: string | null }[],
     dir: string
   ): Promise<string[]> {
     const got: string[] = []
@@ -1158,6 +1098,11 @@ export class Supervisor {
       const size = f.sizeBytes ?? 0
       if (size > SITE_FILE_MAX || total + size > SITE_FILES_MAX) {
         got.push(`${path} (${Math.round(size / 1024)} KB: left on the site, too large)`)
+        continue
+      }
+      if (!f.url) {
+        // a site with no file server: its files stay where they are
+        got.push(`${path} (left on the site, which serves no files)`)
         continue
       }
       try {
@@ -1340,13 +1285,14 @@ export async function runResearch(cfgPath: string, opts: { minutes?: number } = 
   await new Supervisor(cfg, run, opts).start()
 }
 
-/** End a process group: a driver and whatever it started. */
-function killGroup(pid: number) {
-  try {
-    process.kill(-pid, "SIGKILL")
-  } catch {
-    // already gone
-  }
+/** A job's files, copied from this machine's site's folder into a worker's: what was copied, by path. */
+function copyFiles(from: string, to: string): string[] {
+  if (!existsSync(from)) return []
+  cpSync(from, to, { recursive: true })
+  return readdirSync(to, { recursive: true, withFileTypes: true })
+    .filter((d) => d.isFile())
+    .map((d) => relative(to, join(d.parentPath, d.name)))
+    .sort()
 }
 
 /** A run's plot in the app (`/items/<campaign>/plot`), once it's set up: null before. */

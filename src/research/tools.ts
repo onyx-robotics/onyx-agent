@@ -4,7 +4,7 @@
  * (`ONYX_AGENT`), and to the run's directory what the supervisor needs to see.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { basename, join, relative } from "node:path"
 import { parseArgs } from "node:util"
 
 import { FILE_MAX_BYTES } from "../generated/contracts/contracts"
@@ -17,6 +17,7 @@ import { changedPaths, commitAndPush, measurementOf } from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
+import { COMPUTE } from "./site"
 import { runFromEnv, type ExperimentResult, type RunDir } from "./state"
 
 export interface Board {
@@ -546,7 +547,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         throw new Usage(
           `--packet ${o.packet}: no such file in your worktree (write packets in ${PACKETS_DIR}/)`
         )
-      const touched = w.measurement ? [] : changedPaths(w.worktree, w.baseCommit, e.cfg.measurement)
+      // the config is part of the measurement: the site runs an endpoint as the commit's config says
+      const measured = [...e.cfg.measurement, relative(e.cfg.root, e.cfg.path)]
+      const touched = w.measurement ? [] : changedPaths(w.worktree, w.baseCommit, measured)
       if (touched.length)
         throw new Usage(
           `your change touches the measurement (${touched.join(", ")}): only a measurement hypothesis may change how results are measured. Put those files back as they were at ${w.baseCommit.slice(0, 10)} (git diff shows what changed), and if you think the measurement should change, say why in an insight or at the end of your turn: the var-op can propose it`
@@ -570,7 +573,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         {
           id,
           type: "experiment",
-          on: ep.type,
+          // an endpoint with a driver command runs on this machine's site's compute,
+          // which reads the command from the commit; a site's endpoint, on a unit of its own type
+          on: ep.site ? ep.type : COMPUTE,
           priority: -inFlight,
           name: o.m.slice(0, 500),
           summary: o.m.slice(0, 4000),

@@ -8,9 +8,9 @@
  * Items the runtime makes carry a source key under `research` (`onyx.` systems are the platform's
  * own), so making one again (a restart, a retried tool call) is the same item.
  */
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { OnyxClient } from "../sdk"
 
@@ -51,8 +51,20 @@ export function signIn(): { url: string; token: string } {
   throw new Error("not signed in: run `onyx login` (or set ONYX_API_URL and ONYX_TOKEN)")
 }
 
-/** A run key for `run`, for the signed-in user (RFC 8693 token exchange). */
-export async function exchangeRunKey(run: string): Promise<RunKeyFile> {
+/** what the run's agents work with: everything but running a job */
+export const WORK_SCOPE = "read ingest jobs"
+/** what the run's runner needs, and nothing else: claiming its jobs and reporting their ends */
+const RUNNER_SCOPE = "run"
+
+/**
+ * A run key for `run`, for the signed-in user (RFC 8693 token exchange); `scope`: only these
+ * scopes (all a run's, when unset). `perScope`: the server keeps a run's live key per set of
+ * scopes, so the run can hold two.
+ */
+export async function exchangeRunKey(
+  run: string,
+  scope?: string
+): Promise<RunKeyFile & { perScope: boolean }> {
   const { url, token } = signIn()
   const res = await fetch(`${url.replace(/\/$/, "")}/api/v1/oauth/token`, {
     method: "POST",
@@ -62,12 +74,14 @@ export async function exchangeRunKey(run: string): Promise<RunKeyFile> {
       subject_token: token,
       subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
       audience: run,
+      ...(scope ? { scope } : {}),
     }),
   })
   const body = (await res.json().catch(() => ({}))) as {
     access_token?: string
     expires_in?: number
     agent_id?: string
+    per_scope_keys?: boolean
     error_description?: string
   }
   if (!res.ok || !body.access_token)
@@ -77,16 +91,57 @@ export async function exchangeRunKey(run: string): Promise<RunKeyFile> {
     token: body.access_token,
     expiresAt: Date.now() + (body.expires_in ?? 0) * 1000,
     agentId: body.agent_id ?? "",
+    perScope: body.per_scope_keys === true,
   }
 }
 
-/** The run's key, renewed into its directory (written whole, then renamed). */
+/**
+ * Where a run's runner key is kept: in the user's home folder, which the agents' sandbox hides,
+ * never in the run's directory, which they read.
+ */
+export const runnerKeyPath = (run: string) =>
+  join(
+    process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? homedir(), ".local", "state"),
+    "onyx",
+    "runs",
+    run,
+    "runner-key.json"
+  )
+
+function writeKey(path: string, key: RunKeyFile) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  writeFileSync(`${path}.tmp`, JSON.stringify(key), { mode: 0o600 })
+  renameSync(`${path}.tmp`, path)
+}
+
+/**
+ * The run's keys, renewed (each written whole, then renamed). Two, where the server keeps one
+ * per set of scopes: the one the run's agents work with, in the run's directory, which can't
+ * claim or report a job; and its runner's, which can do nothing else, kept out of their sight.
+ * So nothing an agent can read reports an experiment's result. An older server replaces a run's
+ * key at every exchange: there the run has one key for everything, as before.
+ */
 export async function renewRunKey(dir: string, run: string): Promise<RunKeyFile> {
-  const key = await exchangeRunKey(run)
   const p = join(dir, KEY_FILE)
-  writeFileSync(`${p}.tmp`, JSON.stringify(key), { mode: 0o600 })
-  renameSync(`${p}.tmp`, p)
-  return key
+  const { perScope, ...work } = await exchangeRunKey(run, WORK_SCOPE)
+  if (!perScope) {
+    const { perScope: _, ...all } = await exchangeRunKey(run)
+    writeKey(p, all)
+    rmSync(runnerKeyPath(run), { force: true })
+    return all
+  }
+  const { perScope: __, ...runner } = await exchangeRunKey(run, RUNNER_SCOPE)
+  writeKey(runnerKeyPath(run), runner)
+  writeKey(p, work)
+  return work
+}
+
+/** The SDK as the run's runner: its runner key; with none (an older server), the run's one key. */
+export function runnerClient(dir: string, run: string): OnyxClient {
+  const p = runnerKeyPath(run)
+  if (!existsSync(p)) return client(dir)
+  const key = JSON.parse(readFileSync(p, "utf8")) as RunKeyFile
+  return new OnyxClient({ baseUrl: key.url, token: key.token })
 }
 
 /**

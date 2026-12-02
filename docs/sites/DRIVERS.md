@@ -50,7 +50,7 @@ fidelity = "sim"
 | `check(inp)` *(optional)* | Before a job starts | nothing; raise `JobFault` to refuse the job | the job's deadline |
 | `reset()` *(physical resources)* | Before and after every job | `RunResult`: what it did | the deadline before; 300 s after |
 | `run(inp, out, ctx)` | To run a job | `RunResult` | the job's deadline |
-| `stop()` | At any time during a job: a cancel, the deadline, `onyx-site stop` | nothing | `stop_timeout_s` (10) |
+| `stop()` | At any time during a job: a cancel, the deadline, `onyx site stop` | nothing | `stop_timeout_s` (10) |
 
 `check` and `reset` are optional: an instance whose class doesn't define one doesn't offer it. A resource is physical when its unit type's `fidelity` is `hardware` or `hil` (or `physical = true`), and a physical resource's driver must offer `reset`.
 
@@ -160,6 +160,8 @@ free on its first health check that passes.
 
 `onyx_site.drivers.local_program` (in the onyx-site package, `onyx_site/drivers/local_program.py`) makes a computer an endpoint. Each instance is a slot, so as many jobs run at once as there are instances, and each slot runs a program from its job's commit. The site file above uses it, with one slot per GPU.
 
+With `research = true` in place of `command`, a slot runs a research run's experiment the way the experiment's own commit says: the `driver` command of the endpoint the job names, from the commit's `onyx/research.json`. So the site file names no project, and one computer serves every project and run on it. `slots = N` under `[site]` is short for N such slots (units `slot-1`…, of type `onyx.compute`), which is what your own site is made with.
+
 The program runs in `in/`, with these set in its environment:
 - `ONYX_IN`: the commit, and the program's working folder
 - `ONYX_PARAMS`: the `params.json` there
@@ -186,14 +188,14 @@ Read it as a template. Its `run` has the shape most drivers need:
 
 ## Testing
 
-`onyx-site conformance` makes every call against one instance, the way the site-runner would, with no onyx-app:
+`onyx site conformance` makes every call against one instance, the way the site-runner would, with no onyx-app:
 - `describe`, `health`, and `stop` while idle
 - `check`, and `run` on a short job, checking its result
 - `run` on a long job, stopped halfway, checking it ends in time
 - `reset`, and `health` again
 
 ```bash
-onyx-site --site site.toml conformance my_computer --from-site --instance gpu-0 \
+onyx site --site site.toml conformance my_computer --from-site --instance gpu-0 \
   --input jobs/short --long-input jobs/long
 ```
 

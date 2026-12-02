@@ -6,17 +6,21 @@
  *
  *   onyx research greedy <config> [--minutes 15] [--margin 0.03]
  *
- * It runs locally, without the platform: its log and its best commit are in
+ * Its changes are measured where a run's experiments are: on this machine's site, off the queue
+ * (site.ts), never by this process. Its log and its best commit are in
  * `.onyx-research/<run>/greedy/`.
  */
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 
 import { runAgent, workerTools } from "./agents"
+import { OnyxClient } from "../sdk"
 import { loadConfig, modelFor } from "./config"
 import { addWorktree, commitAndPush, ensureClone, git, resolveCommit } from "./git"
+import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
 import { preflight } from "./preflight"
+import { COMPUTE, ensureSite } from "./site"
 import { baseSession } from "./state"
 import { runDirFor } from "./supervisor"
 
@@ -34,7 +38,6 @@ export async function runGreedy(cfgPath: string, argv: string[]) {
   const margin = Number(o.margin ?? 0.03)
   const metric = cfg.metrics[0]!
   const ep = cfg.endpoints[0]!
-  if (ep.site) throw new Error(`greedy runs its endpoint's driver itself; ${ep.type} is a site's`)
   const better = (a: number, b: number) =>
     metric.better === "higher" ? a > b * (1 + margin) : a < b * (1 - margin)
 
@@ -52,22 +55,55 @@ export async function runGreedy(cfgPath: string, argv: string[]) {
     appendFileSync(join(dir, "greedy.log"), `${line}\n`)
   }
 
-  /** the endpoint's driver on the worktree as it is: its metrics and its log's end */
-  const measure = async () => {
-    const p = Bun.spawn(["sh", "-c", `${ep.driver} 2>&1`], { cwd: worktree, stdout: "pipe" })
-    const timer = setTimeout(() => p.kill(), ep.timeoutS * 1000)
-    const out = await new Response(p.stdout).text()
-    await p.exited
-    clearTimeout(timer)
-    const line = out
-      .split("\n")
-      .reverse()
-      .find((l) => l.startsWith("METRICS "))
-    const metrics = line ? (JSON.parse(line.slice(8)) as Record<string, number>) : {}
-    return { ok: p.exitCode === 0 && metric.key in metrics, metrics, tail: out.slice(-4000) }
+  ensureSite(signIn(), log)
+  /**
+   * A commit on the endpoint, as an experiment of this baseline's own run: queued, run by a site,
+   * and looked up until it has ended. Its metrics and its log's end.
+   */
+  const measure = async (commit: string, ref: string) => {
+    // a key for each measurement: a long baseline outlives one
+    const key = await exchangeRunKey(`${cfg.name} (greedy baseline)`, WORK_SCOPE)
+    const onyx = new OnyxClient({ baseUrl: key.url, token: key.token })
+    const id = onyx.newId()
+    await onyx.submitJobs([
+      {
+        id,
+        type: "experiment",
+        on: ep.site ? ep.type : COMPUTE,
+        name: `greedy baseline at ${commit.slice(0, 10)}`,
+        props: {
+          git_sha: commit,
+          branch: ref,
+          kind: "measure",
+          time_limit_s: ep.timeoutS,
+          endpoint: ep.type,
+          git: { url: cfg.remote, commit, ref },
+        },
+      },
+    ])
+    let job: { attempt: number; state: string; outcome: string | null }
+    do {
+      await Bun.sleep(2000)
+      job = (await onyx.getJob(id)) as typeof job
+    } while (job.state !== "ended")
+    // its metrics are recorded a moment after its end is visible
+    let metrics: Record<string, number> = {}
+    for (let look = 0; look < 5 && !Object.keys(metrics).length; look++) {
+      if (look) await Bun.sleep(2000)
+      const item = (await onyx.getEntity(id)) as {
+        metrics?: { property: string; value: number }[]
+      }
+      metrics = Object.fromEntries((item.metrics ?? []).map((m) => [m.property, m.value]))
+      if (job.outcome !== "succeeded") break
+    }
+    // its log, in the folder the site says holds the experiment's files (this machine's site)
+    const { dir } = await onyx.jobFiles(id)
+    const logPath = dir ? join(dir, "_onyx", "driver.log") : null
+    const tail = logPath && existsSync(logPath) ? readFileSync(logPath, "utf8").slice(-4000) : ""
+    return { ok: job.outcome === "succeeded" && metric.key in metrics, metrics, tail }
   }
 
-  const ref = await measure()
+  const ref = await measure(base, cfg.baseBranch)
   let best = { commit: base, value: ref.ok ? ref.metrics[metric.key]! : NaN }
   log(`start at ${base.slice(0, 10)}: ${metric.key}=${best.value}`)
   // the clock starts once the reference is measured, as a run's starts after setup
@@ -99,7 +135,7 @@ The best so far: ${metric.key}=${best.value}.`
     session = r.session ?? session
     n++
     const commit = commitAndPush(worktree, branch, `greedy change ${n}`)
-    const m = await measure()
+    const m = await measure(commit, branch)
     const value = m.metrics[metric.key]
     const keep =
       m.ok && value !== undefined && (Number.isNaN(best.value) || better(value, best.value))

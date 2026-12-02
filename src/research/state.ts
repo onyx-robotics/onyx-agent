@@ -112,7 +112,7 @@ export interface RunState {
   /** what workers said at the end of a turn (mid-hypothesis), since the var-op last looked */
   turnNotes?: { task: string; turn: number; text: string }[]
   /**
-   * The runner's journal: every job it holds (docs/jobs.md, "The runner's protocol"). Kept here
+   * The runner's journal: every worker's turn it holds (docs/jobs.md, "The runner's protocol"). Kept here
    * so a supervisor that restarts says it still holds them, and carries them on, rather than
    * the platform finding them lost.
    */
@@ -121,13 +121,10 @@ export interface RunState {
 
 export interface HeldJob {
   attempt: number
-  kind: "task" | "experiment"
-  /** the unit it occupies: a worker slot (worker-1 …) or an endpoint's type */
+  /** the worker slot it occupies (worker-1 …) */
   unit: string
   /** a task that's a worker's later turn: the worker it continues (a first turn is its own id) */
   worker?: string
-  /** an experiment's props as assigned (its commit and branch), to run it again */
-  props?: Record<string, unknown>
   /** its end, reported and not yet acknowledged: sent again after a restart */
   report?: Record<string, unknown>
 }

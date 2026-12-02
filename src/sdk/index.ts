@@ -23,6 +23,7 @@ import type {
   ExtendRegistryInput,
   FileUploadQuery,
   JobSubmit,
+  JobFiles,
   KgRelated,
   KgRelatedInput,
   RunKeysRun,
@@ -324,19 +325,13 @@ export class OnyxClient {
     return this.request<Record<string, unknown>>("GET", `/jobs/${id}`)
   }
 
-  /** A job's files, on the site that ran it: each with a link to download it (good for minutes). */
+  /**
+   * A job's files, on the site that ran it: the folder on the site's own machine that holds them
+   * (`dir`, as the site said), and each file with a link to download it (good for minutes) when
+   * the site has a file server.
+   */
   jobFiles(id: string) {
-    return this.request<{
-      files: {
-        locator: string
-        path: string
-        contentHash: string | null
-        sizeBytes: number | null
-        mediaType: string | null
-        url: string
-        expiresAt: string
-      }[]
-    }>("GET", `/jobs/${id}/files`)
+    return this.request<JobFiles>("GET", `/jobs/${id}/files`)
   }
 
   cancelJobs(ids: string[], reason?: string) {
