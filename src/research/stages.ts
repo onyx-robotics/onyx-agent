@@ -3,8 +3,9 @@
  * comes after another (docs/jobs.md, "Stages"); what the stages of an experiment are is decided
  * here, from its endpoint:
  *
- * - an endpoint with a `score` is run, then judged: the run is a plain job that leaves a record,
- *   and the experiment itself is the scoring of that record, on compute, after it;
+ * - an experiment is run, then judged: the run is a plain job that leaves a record, and the
+ *   experiment itself is the scoring of that record by its endpoint's `scorer`, on compute,
+ *   after it. A run never judges itself;
  * - an endpoint with a `gate` waits for the same commit to pass on the gate's endpoint, which is
  *   an experiment of its own (kind `gate`), with its own run and scoring.
  *
@@ -98,18 +99,6 @@ function stages(
   // what a site fetches; the ref for remotes that refuse fetching by sha
   const git = (commit: string) => ({ url: x.remote, commit, ref: x.branch })
   const experiment = { type: "experiment", summary: x.summary, links: x.links }
-  if (!ep.score)
-    return [
-      {
-        ...shared,
-        ...experiment,
-        id,
-        on: unitOf(ep),
-        ...(after ? { after } : {}),
-        name,
-        props: { ...props, git: git(x.commit) },
-      },
-    ]
   const run = x.newId()
   return [
     {

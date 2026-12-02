@@ -32,21 +32,19 @@ function jobsOf(endpoints: Record<string, unknown>[], type: string) {
   })
 }
 
-test("an endpoint that judges itself is one job, the experiment, as before", () => {
-  const [only, ...rest] = jobsOf([{ type: "bench.cpu", driver: "python bench.py" }], "bench.cpu")
-  expect(rest).toEqual([])
-  expect(only).toMatchObject({ id: "exp", type: "experiment", on: "onyx.compute" })
-  expect(only!.after).toBeUndefined()
-  expect(only!.props.git).toEqual({
-    url: "git@example.com:a/b.git",
-    commit: "c0ffee",
-    ref: "worker/1",
-  })
+test("a run never judges itself: an endpoint without a scorer is refused, whoever runs it", () => {
+  for (const ep of [
+    { type: "bench.cpu", run: "python bench.py" },
+    { type: "arm.sim", site: true },
+    // its earlier name isn't read
+    { type: "bench.cpu", run: "python bench.py", score: "python judge.py" },
+  ])
+    expect(() => config([ep])).toThrow("an endpoint needs a scorer")
 })
 
-test("an endpoint with a scorer is run, then judged: the experiment is the scoring of the run's record", () => {
+test("an experiment is run, then judged: the experiment is the scoring of the run's record", () => {
   const [run, exp, ...rest] = jobsOf(
-    [{ type: "arm.sim", site: true, score: "python judge.py" }],
+    [{ type: "arm.sim", site: true, scorer: "python judge.py" }],
     "arm.sim"
   )
   expect(rest).toEqual([])
@@ -69,8 +67,8 @@ test("an endpoint with a scorer is run, then judged: the experiment is the scori
 test("a gated endpoint's run waits for the same commit to pass its gate, an experiment of its own", () => {
   const jobs = jobsOf(
     [
-      { type: "arm.sim", run: "sh sim.sh", score: "python judge.py --at-least 0.9" },
-      { type: "arm.real", site: true, score: "python judge.py", gate: "arm.sim" },
+      { type: "arm.sim", run: "sh sim.sh", scorer: "python judge.py --at-least 0.9" },
+      { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.sim" },
     ],
     "arm.real"
   )
@@ -85,13 +83,13 @@ test("a gated endpoint's run waits for the same commit to pass its gate, an expe
 })
 
 test("a gate is another endpoint of the config, with no gate of its own", () => {
-  const sim = { type: "arm.sim", run: "sh sim.sh" }
+  const sim = { type: "arm.sim", run: "sh sim.sh", scorer: "python judge.py" }
   for (const endpoints of [
-    [sim, { type: "arm.real", site: true, gate: "arm.bench" }],
-    [sim, { type: "arm.real", site: true, gate: "arm.real" }],
+    [sim, { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.bench" }],
+    [sim, { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.real" }],
     [
       { ...sim, gate: "arm.real" },
-      { type: "arm.real", site: true, gate: "arm.sim" },
+      { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.sim" },
     ],
   ])
     expect(() => config(endpoints)).toThrow()

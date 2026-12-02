@@ -22,25 +22,26 @@ const endpoint = z.object({
   guide: z.string().min(1),
   /**
    * what runs one experiment: a command, run in a checkout of the experiment's commit with the
-   * packet's path appended. It prints its log, and what it writes to `$ONYX_OUT` is kept. With no
-   * `score`, it judges itself too: a last line `METRICS {json}` carries the metrics (property
-   * keys). Unused for a site's endpoint, whose driver runs the experiment
+   * packet's path appended. It prints its log, and what it writes to `$ONYX_OUT` is kept: the
+   * experiment's record. It judges nothing: no number it prints or reports is a metric. Unused
+   * for a site's endpoint, whose driver runs the experiment
    */
   run: z.string().default(""),
   /** `run`, as older configs call it */
   driver: z.string().default(""),
   /**
-   * what turns an experiment's record into metrics: a command, run as a job of its own after the
+   * what turns an experiment's record into metrics, which every endpoint has (a run never judges
+   * itself, whether a command or a site's driver runs it): a command, run as a job of its own after the
    * run (docs/stages.md), in a checkout of the commit the measurement is taken from (never the
    * experiment's own change). The record, everything the run left, is in `$ONYX_RECORD`; a last
    * line `METRICS {json}` carries the metrics. A record can be scored again later, by a newer one
    */
-  score: z.string().default(""),
+  scorer: z.string().default(""),
   /**
    * another endpoint of this config every experiment here has to pass first (its `type`): the
    * same commit and packet run there, and this endpoint's run waits for it and is never started
-   * if it fails. A simulator before hardware. What passing means is the gate's own `score`
-   * (a scorer that fails), or its run succeeding
+   * if it fails. A simulator before hardware. What passing means is the gate's own `scorer`:
+   * a scorer that fails
    */
   gate: z.string().optional(),
   /**
@@ -97,6 +98,10 @@ export const researchConfig = z.object({
     .array(endpointRead)
     .min(1)
     .refine((eps) => eps.every((e) => e.site || e.run), "an endpoint needs a run command, or site")
+    .refine(
+      (eps) => eps.every((e) => e.scorer.trim()),
+      "an endpoint needs a scorer: the command that turns what its run left ($ONYX_RECORD) into the metrics. A run never judges itself"
+    )
     .refine(
       (eps) =>
         eps.every((e) => {

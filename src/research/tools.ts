@@ -596,7 +596,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       })
       await e.onyx.submitJobs(jobs)
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
-      const path = [ep.gate ? `after it passes on ${ep.gate}` : "", ep.score ? "then scored" : ""]
+      const path = [ep.gate ? `after it passes on ${ep.gate}` : "", "then scored"]
         .filter(Boolean)
         .join(", ")
       return `experiment ${id} queued on ${ep.type}${path ? ` (${path})` : ""} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s. End your turn now: you'll be resumed with its result.`

@@ -10,8 +10,14 @@ const cfg = researchConfig.parse({
   editable: ["a.py"],
   metrics: [{ key: "arm.rmse_m", better: "lower" }],
   endpoints: [
-    { type: "arm.sim", label: "l", guide: "g.md", site: true, score: "python judge.py" },
-    { type: "bench.cpu", label: "l", guide: "g.md", run: "python bench.py" },
+    { type: "arm.sim", label: "l", guide: "g.md", site: true, scorer: "python judge.py" },
+    {
+      type: "bench.cpu",
+      label: "l",
+      guide: "g.md",
+      run: "python bench.py",
+      scorer: "python judge.py",
+    },
   ],
 })
 const to = { id: "new", scorer: "5c0re", measurement: "m2", branch: "main" }
@@ -61,6 +67,6 @@ test("what can't be scored again says why", () => {
   const no = (props: Record<string, unknown>) =>
     rescoreJob({ id: "exp", name: "n", props }, to, cfg, {})
   expect(no({ endpoint: "bench.cpu", measurement: "m1" })).toContain("no record")
-  expect(no({ ...scored, endpoint: "bench.cpu" })).toContain("no score")
+  expect(no({ ...scored, endpoint: "bench.gone" })).toContain("isn't in the config")
   expect(no({ ...scored, measurement: "m2" })).toContain("already judged")
 })

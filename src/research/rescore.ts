@@ -1,7 +1,7 @@
 /**
  * Scoring a run's kept records again (docs/stages.md): `onyx research rescore <config>`.
  *
- * An experiment on an endpoint with a `score` is two jobs: its run, which leaves a record on the
+ * An experiment is two jobs: its run, which leaves a record on the
  * site, and the scoring of that record (stages.ts). So when the measurement changes, the records
  * needn't be made again: each is scored by the measurement as it is now on the base branch, as a
  * new experiment of the same hypothesis and commit. What was measured before stays as it was,
@@ -40,7 +40,7 @@ export function rescoreJob(
   const run = x.props.run
   if (typeof run !== "string") return "it has no record: its endpoint judged itself"
   const ep = cfg.endpoints.find((e) => e.type === x.props.endpoint)
-  if (!ep?.score) return `${String(x.props.endpoint)} has no score in the config now`
+  if (!ep) return `${String(x.props.endpoint)} isn't in the config now`
   if (x.props.measurement === to.measurement) return "already judged by this measurement"
   const { git: _, record: __, scorer: ___, rescores: ____, ...kept } = x.props
   return {

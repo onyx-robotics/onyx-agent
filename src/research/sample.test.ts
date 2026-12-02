@@ -23,7 +23,7 @@ test("a scorer in the working tree is tried on a record, before anything is comm
   mkdirSync(join(root, "onyx"))
   mkdirSync(record)
   writeFileSync(join(record, "took.json"), '{"s": 4}')
-  const config = (score: string) =>
+  const config = (scorer: string) =>
     writeFileSync(
       join(root, "onyx", "research.json"),
       JSON.stringify({
@@ -33,7 +33,7 @@ test("a scorer in the working tree is tried on a record, before anything is comm
         editable: ["a.py"],
         evaluate: "true",
         metrics: [{ key: "bench.speedup", better: "higher" }],
-        endpoints: [{ type: "bench.rig", label: "the rig", guide: "g.md", site: true, score }],
+        endpoints: [{ type: "bench.rig", label: "the rig", guide: "g.md", site: true, scorer }],
       })
     )
   const cfg = join(root, "onyx", "research.json")

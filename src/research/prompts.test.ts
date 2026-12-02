@@ -26,6 +26,7 @@ test("each role is told its skill, and the base agent the run's brief with every
           label: "the bench",
           guide: "onyx/endpoints/bench.md",
           driver: "x",
+          scorer: "s",
           timeoutS: 120,
         },
       ],

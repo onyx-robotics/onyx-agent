@@ -39,9 +39,9 @@ up; run again, it resumes (--minutes: with that much more time to propose). Both
 that. steer tells the var-op something; plot prints the run's plot in the app (a lane per track,
 its score over time); limit shows or changes the run's time limit per experiment on an endpoint
 (a hard cutoff, sent with each experiment); sample runs an endpoint once and keeps what
-it left (a sample record), and score tries the endpoint's score command on it, from the working
+it left (a sample record), and score tries the endpoint's scorer on it, from the working
 tree, so a scorer is written against real files; rescore scores the run's kept records again by the
-measurement as it is now on the base branch (endpoints with a score command); greedy runs the one-agent baseline to compare a run with.
+measurement as it is now on the base branch ; greedy runs the one-agent baseline to compare a run with.
 Agents call the rest from their shells: onyx research help lists them, and onyx research
 <command> --help shows one. Needs a sign-in (onyx
 login) and the config's coding agent (agent, claude by default), signed in.`

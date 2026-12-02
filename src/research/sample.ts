@@ -2,7 +2,7 @@
  * A sample record, and a scorer tried on it (docs/stages.md): `onyx research sample` and
  * `onyx research score`.
  *
- * Whoever writes an endpoint's `score` command has to know exactly what a run leaves: its files,
+ * Whoever writes an endpoint's `scorer` command has to know exactly what a run leaves: its files,
  * their columns and units. The surest way is to have one. `sample` runs the endpoint's run stage
  * once, on the base branch as the remote has it, and keeps what it left in the run's folder;
  * `score` runs the endpoint's scorer from the working tree on that record (or any other), so a
@@ -23,18 +23,14 @@ import { runDirFor, runFacts, slug } from "./supervisor"
 
 type Endpoint = LoadedConfig["endpoints"][number]
 
-/** The endpoint asked for; with none named, the config's only one with a scorer. */
+/** The endpoint asked for; with none named, the config's only one. */
 function endpointOf(cfg: LoadedConfig, type: string | undefined): Endpoint {
-  const scored = cfg.endpoints.filter((e) => e.score)
   const ep = type
     ? cfg.endpoints.find((e) => e.type === type)
-    : scored.length === 1
-      ? scored[0]
+    : cfg.endpoints.length === 1
+      ? cfg.endpoints[0]
       : undefined
-  if (!ep)
-    throw new Error(
-      `--endpoint: one of ${cfg.endpoints.map((e) => e.type).join(", ")}${scored.length ? "" : " (none has a score command yet)"}`
-    )
+  if (!ep) throw new Error(`--endpoint: one of ${cfg.endpoints.map((e) => e.type).join(", ")}`)
   return ep
 }
 
@@ -151,7 +147,6 @@ export function score(cfgPath: string, argv: string[]): number {
   })
   const cfg = loadConfig(cfgPath)
   const ep = endpointOf(cfg, o.endpoint)
-  if (!ep.score) throw new Error(`${ep.type} has no score command in ${cfg.path}`)
   const record = resolve(o.record ?? sampleDir(cfg, ep))
   if (!existsSync(record))
     throw new Error(
@@ -159,7 +154,7 @@ export function score(cfgPath: string, argv: string[]): number {
     )
   const out = mkdtempSync(join(tmpdir(), "onyx-score-"))
   const p = Bun.spawnSync(
-    ["sh", "-c", `${ep.score} "$@"`, "score", ...(o.packet ? [o.packet] : [])],
+    ["sh", "-c", `${ep.scorer} "$@"`, "score", ...(o.packet ? [o.packet] : [])],
     {
       cwd: cfg.root,
       env: { ...process.env, ONYX_RECORD: record, ONYX_OUT: out, PYTHONUNBUFFERED: "1" },

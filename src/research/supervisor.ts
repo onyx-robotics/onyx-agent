@@ -459,7 +459,7 @@ export class Supervisor {
    */
   private startSite() {
     // an endpoint that's scored needs it too: a scoring runs on this machine's compute
-    const own = this.cfg.endpoints.filter((e) => !e.site || e.score)
+    const own = this.cfg.endpoints
     if (!own.length) return
     const was = this.siteSlots
     const site = ensureSite(signIn(), (m) => this.log(m))

@@ -29,7 +29,7 @@ Experiments run only on the endpoints, sent through the queue. Never run an endp
 
 ## What an experiment sends and gets back
 
-- **Sends:** your commit; a **packet** if the endpoint's guide defines one (a file in your commit, named with `--packet`; for an endpoint this machine runs, its path is appended to the driver's command, and a site's driver finds it in the job's `params.json`); and `-m`, its name on the board and in the graph.
+- **Sends:** your commit; a **packet** if the endpoint's guide defines one (a file in your commit, named with `--packet`; for an endpoint this machine runs, its path is appended to the endpoint's command, and a site's driver finds it in the job's `params.json`); and `-m`, its name on the board and in the graph.
 - **Gets back:** the outcome, or why it failed; the metrics the config declares (a key it doesn't declare isn't shown to you, so print such numbers in the log); the end of the log, about 6,000 characters; and from a site, the files the run wrote to its output folder, downloaded into your worker folder.
 - **Its time limit:** each endpoint has a time limit per experiment, a hard cutoff the user sets for the run. It's in the brief, in each message you're resumed with, and in what `experiment` prints; an experiment still running at it is stopped, and fails. It can change during the run.
 
