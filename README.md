@@ -4,37 +4,49 @@
 
 ## Quickstart
 
-There are two installs, each with its own requirements, and neither needs the other: the **agent** (`onyx`) on the machine that runs the research, and a **site** (`onyx-site`) on a machine with hardware, only for experiments on hardware or another machine. One machine can have both.
+One installer for every machine. It asks what the machine is for, and installs and sets up only that:
 
-### Agent
+```bash
+curl -fsSL https://onyxresearch.ai/install.sh | bash
+```
 
-Your laptop or a server. It runs the `onyx` command and the run's agents.
+| Choice | For | What it puts on the machine |
+| --- | --- | --- |
+| **1. Research and experiments** | A laptop or workstation: you work there with your coding agent, and the experiments run there too. Start here if you're not sure | `onyx`, its site runner, the Onyx skills, your sign-in, and the machine as your own site |
+| **2. Research only** | Your laptop, when the experiments run on a lab machine | `onyx`, the Onyx skills, your sign-in |
+| **3. Experiments only, for others** | A lab machine with a robot, a test stand, GPUs or a simulator farm | `onyx`, its site runner, and the machine as a shared [site](#a-site-for-others) |
+
+Everything goes under your home folder (`onyx` in `~/.local/bin`), and nothing needs `sudo`. The installer ends by listing what it installed and where, and `onyx status` shows it at any time.
+
+### Research on your machine
+
+Choices 1 and 2: the machine that runs the `onyx` command and the run's agents.
 
 **Requirements**
 
-- Linux or macOS (on Windows, WSL)
-- git and curl
+- Linux or macOS (on Windows, WSL), and curl
+- git
 - A coding agent, installed and signed in (Claude Code or Codex CLI)
 - An account in an Onyx org
 - A git repository with a remote you can push to
 
+The installer stops before installing anything only if it can't run on the machine at all (the operating system, curl, a folder it can't write to). If git, the coding agent or your sign-in is missing, it installs anyway and marks it `todo` with what to do: run `onyx setup` again once it's there.
+
 **Steps**
 
-1. **Install** the `onyx` command into `~/.local/bin` (run it again to update):
+1. **Install**, and choose 1 or 2. The installer then sets the machine up (`onyx setup`):
 
-   ```bash
-   curl -fsSL https://onyxresearch.ai/install.sh | bash
-   ```
+   - it checks git and your coding agent, and installs the Onyx skills;
+   - it signs you in: your browser opens on a page that shows a code, and you approve it there;
+   - with choice 1, it makes the machine your own site with that same sign-in, and starts it. There's nothing more to approve. An org admin's browser goes on from the approval to the org's Sites page, where the machine comes online a few seconds later.
 
-2. **Set up this machine**: checks git and your coding agent, signs you in, and installs the Onyx skills:
+   Your own site runs only your own research runs' experiments, never anyone else's. It runs as a background service that starts again at every login (`onyx site status`, `onyx site down`), two experiments at a time: to change that, set `slots` in `~/.config/onyx-site/site.toml`, then `onyx site up`.
 
-   ```bash
-   onyx setup
-   ```
+   Choice 1 also installs [uv](https://docs.astral.sh/uv/), which the site runner is installed with, after asking.
 
-3. **Set up the run with your coding agent.** In your repository, ask it to "set up an Onyx research run for this repository". With you, it writes `onyx/research.json` and a driver and guide for each endpoint, and checks each one. For hardware it also helps set up a [site](#site). [Run research](#run-research) has the same steps by hand.
+2. **Set up the run with your coding agent.** In your repository, ask it to "set up an Onyx research run for this repository". With you, it writes `onyx/research.json` and a driver and guide for each endpoint, and checks each one. For hardware on another machine it also helps set up a [site](#a-site-for-others). [Run research](#run-research) has the same steps by hand.
 
-4. **Run it**:
+3. **Run it**:
 
    ```bash
    onyx research setup onyx/research.json   # the base agent studies the repository
@@ -43,31 +55,37 @@ Your laptop or a server. It runs the `onyx` command and the run's agents.
 
    Watch it in the Onyx app. Ctrl+C stops it, and `run` again carries on.
 
-### Site
+**Updating.** Run the installer again. It sees `onyx` is already there and doesn't ask what the machine is for again (`--role all`, `research` or `site` changes it). It keeps your sign-in and your settings, replaces `onyx`, upgrades the site runner, and restarts the machine's site if it's running and idle; a site in the middle of an experiment is left running, and it says so.
 
-The machine with the hardware: the agent's own machine, or a lab PC next to the rig. It runs a run's experiments with a driver for each kind of unit, and needs no `onyx`, Bun or Node.
+### A site for others
+
+Choice 3: a machine with hardware that runs experiments for other people's research, with a driver for each kind of unit.
 
 **Requirements**
 
-- Linux or macOS
-- Python 3.12 or later, and [uv](https://docs.astral.sh/uv/) (or pip)
+- Linux or macOS, and curl (the installer brings [uv](https://docs.astral.sh/uv/), and a Python for the site runner)
+- git, if its jobs fetch code to run
 - An ordinary user (no `sudo`) that can open the devices your drivers use
 - HTTPS out to Onyx
-- An Onyx org admin, to approve the site's enrolment
+- An Onyx org admin, to approve the site once
 
 **Steps**
 
-1. **Install** `onyx-site` from PyPI (`uv tool upgrade onyx-site` updates it):
+1. **Install, and bring the site up.** Choose 3. The installer installs `onyx` and its site runner, then runs `onyx site up`: your browser opens for an org admin to approve the machine and name the site, and then goes on to the org's Sites page, where the site comes online. Its service starts again at every login.
+
+   On a machine that already has `onyx` and isn't a site yet, it's one command:
 
    ```bash
-   uv tool install onyx-site   # or: pip install --user onyx-site
+   onyx site up --shared
    ```
 
-2. **Set it up**: write the site file, enrol, keep it running and add your drivers, following [docs/sites/SETUP.md](docs/sites/SETUP.md), or let your coding agent do it in step 3 above.
+   Without `--shared`, on a machine set up for research, `onyx site up` makes (or restarts) your own site instead. `onyx site down` stops a site; `onyx site status` shows its units and its sync with the app.
+
+2. **Add its units and drivers**, following [docs/sites/SETUP.md](docs/sites/SETUP.md), or let your coding agent do it in step 2 above. `onyx site up` again takes up a changed site file.
 
 ## Run research
 
-What your coding agent does in step 3 of the [Quickstart](#quickstart), by hand:
+What your coding agent does in step 2 of the [Quickstart](#quickstart), by hand:
 
 1. **Write an endpoint**: something that runs one experiment and reports its metrics. A driver (`onyx/endpoints/bench.py`) that runs in a checkout of the experiment's commit, ends with a line `METRICS {"solver.speedup": 3.2}` and exits 0, and a short guide (`onyx/endpoints/bench.md`) for the agents: what it measures, how long it takes, its rules. Run it once yourself.
 
@@ -144,7 +162,8 @@ Writes are applied once however often they're retried. The SDK runs in Bun and i
 | --- | --- |
 | `onyx` exits 4 | Not signed in or not allowed: `onyx login` (`--admin` for admin commands) |
 | `not ready to run` | Fix each line it lists: git, the coding agent, `baseBranch` on the remote |
-| An experiment never starts | No free unit of its type: is the site running? (`onyx-site status`) |
+| An experiment never starts | No free unit of its type: is the site running? (`onyx site status`; `onyx site up` starts it) |
+| Your own site shows offline in the app | `onyx site up`: it starts the service, and enrols the machine again if the app no longer takes its key |
 | An experiment ends `refused` | The site's `[policy] unit_types` or `[repos]` doesn't include it |
 | Results are refused | A metric isn't in `metrics` in `research.json`: add it and run again |
 | The base agent fails | Read `.onyx-research/<run name>/logs/base.log` |
@@ -153,9 +172,9 @@ Writes are applied once however often they're retried. The SDK runs in Bun and i
 
 - **The app** ([app.onyxresearch.ai](https://app.onyxresearch.ai)) holds your org's knowledge graph and its job queue. Runs, hypotheses, experiments and results all show up there.
 - **The agent** (`onyx`) runs the research: a base agent studies your repository, a var-op proposes hypotheses, and workers test them by putting experiments on the queue.
-- **A site** (`onyx-site`) takes the experiments for its units off the queue, runs each with a driver on your hardware, and reports the metrics back. The agent downloads the result files from the site's file server.
+- **A site** (`onyx site`) takes the experiments for its units off the queue, runs each with a driver on your hardware, and reports the metrics back. Result files stay on the site: the app records where each one is on the site's machine, and the agent downloads them from the site's file server, or, on its own machine's site, reads them where they are.
 
-Apart from those downloads, the agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment that needs no hardware doesn't need a site: the agent runs its driver itself.
+Apart from those downloads, the agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment whose driver is a command in your repository runs on a site too: your own machine's. A machine is one site. The installer makes yours and starts it (your own site, made with your sign-in, with nothing more to approve or configure), and `onyx research run` brings it up again if it isn't running. It runs only your own runs' experiments, each the way the experiment's commit says, and keeps running between runs; `onyx site down` stops it.
 
 ```mermaid
 flowchart LR

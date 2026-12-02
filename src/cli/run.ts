@@ -17,10 +17,12 @@ import { reads } from "./commands/read"
 import { registry } from "./commands/registry"
 import { research } from "./commands/research"
 import { setup } from "./commands/setup"
+import { site } from "./commands/site"
+import { status } from "./commands/status"
 import { writes } from "./commands/write"
 import { jobs } from "./commands/jobs"
 import type { Command, Context } from "./command"
-import { configPath, readConfig, target } from "./config"
+import { configPath, readConfig, target, type Role } from "./config"
 import type { Io } from "./io"
 import { EXIT, Out, reportError, UsageError, type Mode } from "./output"
 
@@ -29,6 +31,7 @@ export { EXIT } from "./output"
 
 const COMMANDS: Record<string, Command> = {
   setup,
+  status,
   ...auth,
   ...reads,
   registry,
@@ -36,12 +39,27 @@ const COMMANDS: Record<string, Command> = {
   ...jobs,
   ingest: ingestCommand,
   research,
+  site,
+}
+
+/** what every machine has: setting it up, seeing what it is, and signing in */
+const EVERYWHERE = new Set(["setup", "status", "login", "logout", "whoami", "org"])
+
+/**
+ * Whether a command is one of this machine's (its role: config.ts). A site has its own site's
+ * commands; a machine that only runs research has all but those; one that does both, every one.
+ * It keeps a machine's commands to what it's for. It isn't a lock: the role is the user's to
+ * change (onyx setup --role).
+ */
+export function offered(role: Role, name: string): boolean {
+  if (role === "all" || EVERYWHERE.has(name)) return true
+  return role === "site" ? name === "site" : name !== "site"
 }
 
 /** Commands whose arguments are all their own: the flags below aren't read after their name. */
-const OWN_ARGS = new Set(["research"])
+const OWN_ARGS = new Set(["research", "site"])
 
-function help(out: Out, name?: string): number {
+function help(out: Out, name?: string, role: Role = "all"): number {
   const cmd = name ? COMMANDS[name] : undefined
   if (name && !cmd) throw new UsageError(`unknown command ${name}`)
   if (cmd) {
@@ -49,10 +67,15 @@ function help(out: Out, name?: string): number {
     return EXIT.ok
   }
   out.line("onyx: Onyx from a shell. Items are named by id or source key (system:key).\n")
-  const width = Math.max(...Object.keys(COMMANDS).map((k) => k.length))
-  for (const [k, c] of Object.entries(COMMANDS)) out.line(`  ${k.padEnd(width)}  ${c.summary}`)
+  const mine = Object.entries(COMMANDS).filter(([k]) => offered(role, k))
+  const width = Math.max(...mine.map(([k]) => k.length))
+  for (const [k, c] of mine) out.line(`  ${k.padEnd(width)}  ${c.summary}`)
+  if (role !== "all")
+    out.line(
+      `\nThis machine is set up for ${role === "site" ? "a site" : "research"}: onyx setup --role all adds the rest.`
+    )
   out.line(
-    "\nFlags for every command but research: --json (JSON output; the default when not at a " +
+    "\nFlags for every command but research and site: --json (JSON output; the default when not at a " +
       "terminal), --human, --profile <slug>.\nonyx help <command> shows its flags."
   )
   return EXIT.ok
@@ -83,11 +106,16 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const out = new Out(io, mode)
   try {
     const [name, ...args] = rest
-    if (!name || name === "help") return help(out, args[0])
+    const path = configPath(io)
+    const role = readConfig(path).role ?? "all"
+    if (!name || name === "help") return help(out, args[0], role)
     const cmd = COMMANDS[name]
     if (!cmd) throw new UsageError(`unknown command ${name}`)
-    if (wantsHelp) return help(out, name)
-    const path = configPath(io)
+    if (!offered(role, name))
+      throw new UsageError(
+        `onyx ${name} isn't one of this machine's commands: it's set up for ${role === "site" ? "a site" : "research"} (onyx setup --role all adds the rest)`
+      )
+    if (wantsHelp) return help(out, name, role)
     const c: Context = {
       io,
       out,

@@ -22,6 +22,35 @@ machine. This guide takes one site from nothing to running jobs, as an ordinary 
 | **An Onyx admin** | Someone with the admin role in the organization, to approve the site (step 4), and to load a pack if your drivers need types or metrics of their own outside a research run (step 1). |
 | **Drivers** | A driver for each kind of unit: a Python file you write for your hardware (step 7). Not needed to set the site up: every unit starts on the placeholder driver that ships with onyx-site, and shows in onyx-app from the start. |
 
+## The short way
+
+```bash
+curl -fsSL https://onyxresearch.ai/install.sh | bash    # choose "Experiments only, for others"
+```
+
+or, on a machine that already has the `onyx` command (`--shared`: a site for others, where the
+machine is set up for research; a machine installed as a site needs no flag):
+
+```bash
+onyx site up --shared
+```
+
+`onyx site up` does steps 2 to 5 below in one go: it installs onyx-site if it's missing, writes
+the site file, enrols the machine (your browser opens for an org admin to approve it, and then
+goes on to the org's Sites page, where the site comes online), and starts the service, which then
+starts again at every login. It ends with the site's page in the app.
+Run it again any time: it does only what's missing, and restarts the service when the site file
+changed. `onyx site down` stops the service. Then go to step 6.
+
+**Your own machine, for your own research runs,** needs none of this guide: the installer's
+"Research and experiments" choice makes it your own site and starts it (`onyx site up` on a
+machine set up for research does the same, and `onyx research run` brings it up if it's stopped).
+That is a personal site, made with your sign-in, no admin needed. What it offers is the computer
+itself, running two experiments at a time (`slots` under `[site]`), each the way the experiment's
+own commit says, and it takes only your own runs' experiments. Underneath it is the local program
+driver ([DRIVERS.md](DRIVERS.md), "The example"), not something of its own. It has no file server: its results are read on
+the machine, and the app shows where they are.
+
 ## 1. Prepare the organization
 
 Every unit a site offers has a **unit type**, which must be an asset type in the org's
@@ -31,7 +60,7 @@ its drivers report must be metrics there too, or onyx-app refuses them (the job 
 
 **To start, there's nothing to do here:** the built-in `hardware` pack, which every org has,
 gives `hardware_system`, `hardware_subsystem` and `hardware_component`, and the site file
-`onyx-site init` writes (step 3) uses them. Come back to this step when your drivers report
+`onyx site init` writes (step 3) uses them. Come back to this step when your drivers report
 metrics of their own, or when you want types of your own.
 
 **For a research run's endpoints, there's nothing to do either:** the run adds the types and
@@ -57,16 +86,18 @@ properties:
 An org's own pack names everything `<pack>.<key>`, so a driver reports `bench.final_rpm`, not
 `final_rpm`.
 
-## 2. Install onyx-site
+## 2. Install the site runner
 
-As the user that will run it:
+`onyx site` runs the site runner, a Python package called `onyx-site`. `onyx site up` and the
+installer's "Experiments only, for others" choice install it for you; by hand, as the user that will run it:
 
 ```bash
-uv tool install onyx-site   # or: pip install --user onyx-site
-onyx-site --version
+uv tool install onyx-site
+onyx site --version
 ```
 
-uv puts `onyx-site` in `~/.local/bin`, with a Python of its own: your drivers run on it.
+uv gives it a Python of its own: your drivers run on it. Every command of the site is
+`onyx site <command>`; you never need to call the package's own program.
 
 The site's files live in your home directory, where onyx-site looks for them by default: the site
 file at `~/.config/onyx-site/site.toml`, its state in `~/.local/state/onyx-site`. (Root, and a
@@ -79,25 +110,25 @@ socket's path to about 100 characters.
 ## 3. Write the site file
 
 ```bash
-onyx-site init
+onyx site init
 ```
 
 It says what it does:
 
 ```
-onyx-site init
+onyx site init
   created ~/.config/onyx-site/  (the site file's folder)
   created ~/.local/state/onyx-site/  (the state folder, mode 0700: the site's key, its journal, the jobs' folders)
   wrote   ~/.config/onyx-site/site.toml  (onyx-app: https://app.onyxresearch.ai; site name: "bench-pc")
   no environment variables needed: onyx-site finds these by default
 next:
   1. uncomment one unit in ~/.config/onyx-site/site.toml, and give it your own id
-  2. onyx-site enrol
-  3. onyx-site run
+  2. onyx site enrol
+  3. onyx site run
 ```
 
 The site file is ready to use. Its `[site]` section names the site: this machine's hostname, or
-`onyx-site init --name "Bench lab"`; edit it any time before you enrol.
+`onyx site init --name "Bench lab"`; edit it any time before you enrol.
 The file already points at onyx-app (`[site].server`; `--server` sets another) and holds
 commented examples of units, one per kind (below). Two things in it are yours to set before real
 use: `[policy].max_deadline_s` is 60 seconds, so set it to your longest job; and the file server
@@ -145,7 +176,7 @@ A unit type has one fidelity per site, so the real and the simulated robot can't
   (`unit_types`), how long a run may take, and which repositories a job may fetch code from
   (`[repos.…]`). A job it refuses ends `failed` / `refused` without starting.
 
-The site file `onyx-site init` writes is commented, and the onyx-site [README](https://pypi.org/project/onyx-site/) ("The site file") lists every section.
+The site file `onyx site init` writes is commented, and the onyx-site [README](https://pypi.org/project/onyx-site/) ("The site file") lists every section.
 
 ### Giving the site read access to a repository
 
@@ -192,7 +223,7 @@ access to that repository's contents.
 ## 4. Enrol the site
 
 ```bash
-onyx-site enrol
+onyx site enrol
 ```
 
 It prints a link and a code:
@@ -210,13 +241,16 @@ it), and approve. The machine stores its key in the state folder's `token` file 
 the site's user can read it) and prints `Enrolled as site Bench lab in …`.
 
 A site enrolled by an older onyx-site may have its key in the OS keyring, which onyx-site no
-longer reads: it logs that it has no key and says to run `onyx-site enrol` again.
+longer reads: it logs that it has no key and says to run `onyx site enrol` again.
 
 The key only lets the site run jobs: it can't read or change anything else in Onyx, and it never
 appears in the site file, an environment variable or a log. The site replaces it every 30 days
 by itself.
 
 ## 5. Run it as a service
+
+`onyx site up` writes the file below for your OS and starts it (`onyx site service install`
+only writes it). By hand:
 
 ### Linux: a systemd user service
 
@@ -230,7 +264,7 @@ After=network-online.target
 [Service]
 Environment=ONYX_SITE_CONFIG=%h/.config/onyx-site/site.toml
 Environment=ONYX_SITE_STATE_DIR=%h/.local/state/onyx-site
-ExecStart=%h/.local/bin/onyx-site run
+ExecStart=%h/.local/bin/onyx site run
 Restart=always
 RestartSec=5
 
@@ -281,7 +315,7 @@ login for that user, or ask an admin for a system daemon instead.
 Then, on either:
 
 ```bash
-onyx-site status
+onyx site status
 ```
 
 It only makes outgoing HTTPS requests to onyx-app (no open connections, nothing to allow in for
@@ -412,13 +446,13 @@ the folder it's in, with a unit's config. With the rig connected:
 
 ```bash
 cd ~/.config/onyx-site/drivers
-onyx-site conformance motor_rig:MotorRig --config '{"unit_type": "bench.motor_rig"}'
+onyx site conformance motor_rig:MotorRig --config '{"unit_type": "bench.motor_rig"}'
 ```
 
 It should end with `conformance passed`. A `FAIL` line says which call misbehaved: fix the
 driver and run it again. `No module named 'motor_rig'` means you aren't in the driver's folder;
 `No module named 'serial'` means a library is missing (step 7). After step 9,
-`onyx-site conformance motor_rig --from-site` checks it as the site file has it.
+`onyx site conformance motor_rig --from-site` checks it as the site file has it.
 
 ## 9. Switch the units to their driver
 
@@ -450,10 +484,10 @@ and, under its files, the recording your driver wrote.
 
 | To… | Do |
 |---|---|
-| Take a unit out of service (maintenance, a broken belt) | `onyx-site hold --unit rig-1 --reason "belt"`, then `onyx-site release --unit rig-1` |
-| Stop a job now, even with the network down | `onyx-site stop --job <id>`: it's reported `cancelled` |
-| See what it's doing | `onyx-site status`, and the service's log (`journalctl --user -u onyx-site`, or the log file on macOS) |
-| Replace its key now | `onyx-site rotate` (the old key works ten more minutes) |
+| Take a unit out of service (maintenance, a broken belt) | `onyx site hold --unit rig-1 --reason "belt"`, then `onyx site release --unit rig-1` |
+| Stop a job now, even with the network down | `onyx site stop --job <id>`: it's reported `cancelled` |
+| See what it's doing | `onyx site status`, and the service's log (`journalctl --user -u onyx-site`, or the log file on macOS) |
+| Replace its key now | `onyx site rotate` (the old key works ten more minutes) |
 | Retire it, or if the machine is compromised | **Revoke** on Admin → Sites: its keys stop at once |
 | Reinstall the machine | Enrol again; an admin re-approves it as the same site, and its old keys stop |
 
@@ -461,7 +495,7 @@ A unit whose health check fails shows **offline** with the check's reason and ge
 checked again every minute, and the first check that passes makes it free again.
 
 - **A unit that has been healthy and fails two checks in a row is quarantined:** it isn't checked
-  any more, and stays out of service until a person releases it (`onyx-site release --unit <id>`).
+  any more, and stays out of service until a person releases it (`onyx site release --unit <id>`).
 - **A unit that has never been healthy** since it was added (its driver isn't there yet, or not
   working yet) **is never quarantined:** it stays offline, with its reason, and comes free by itself
   on its first check that passes. So a unit can be in the site file, and on onyx-app's site page,
@@ -479,7 +513,7 @@ there, since a physical rig may need looking at first.
 | "no local control socket: … path too long" in the log | The state folder's path is too long (step 2); the service still runs, but `hold`, `release` and `stop` can't reach it |
 | Jobs end `failed` / `invalid` with "refused its results" | A metric the driver reports isn't in the org's registry (step 1) |
 | Jobs end `failed` / `refused` | The site's policy refused them: a unit type it doesn't allow, or a repository it doesn't know |
-| A unit never gets jobs | Its unit type isn't an asset type in the org, or the unit is held, offline or quarantined (`onyx-site status`) |
+| A unit never gets jobs | Its unit type isn't an asset type in the org, or the unit is held, offline or quarantined (`onyx site status`) |
 | A driver can't open its device | The user lacks access to it (see the assumptions) |
 | You changed the driver and nothing's different | Restart the service (`systemctl --user restart onyx-site`); a change to the site file is picked up by itself |
 | Download links don't open | `public_url` isn't reachable from the browser, or its certificate isn't trusted |

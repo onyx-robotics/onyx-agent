@@ -74,6 +74,8 @@ async function oauthError(res: Response): Promise<DeviceAuthorizationError> {
 export async function startDeviceAuthorization(
   opts: Endpoint & {
     client?: { name?: string; hostname?: string; os?: string; version?: string }
+    /** the machine becomes its person's own site right after: the approval page goes to the org's sites */
+    siteFollows?: boolean
     scopes?: string[]
     /** the org the person probably means (a slug), preselected on the page */
     org?: string
@@ -87,6 +89,7 @@ export async function startDeviceAuthorization(
     os: opts.client?.os,
     version: opts.client?.version,
     org: opts.org,
+    ...(opts.siteFollows && { site_follows: "true" }),
   })
   if (!res.ok) throw await oauthError(res)
   const b = (await res.json()) as {

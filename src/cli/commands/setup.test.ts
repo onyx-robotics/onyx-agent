@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs"
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 
@@ -49,4 +57,13 @@ describe("onyx setup", () => {
       codex: join(process.cwd(), ".agents", "skills"),
     })
   })
+})
+
+test("a skill file that's a link to somewhere gone is replaced, not written through", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onyx-skills-"))
+  mkdirSync(join(dir, "onyx"))
+  symlinkSync(join(dir, "a-checkout-since-moved", "SKILL.md"), join(dir, "onyx", "SKILL.md"))
+  installSkills(dir)
+  expect(lstatSync(join(dir, "onyx", "SKILL.md")).isSymbolicLink()).toBe(false)
+  expect(readFileSync(join(dir, "onyx", "SKILL.md"), "utf8")).toBe(SKILLS["onyx/SKILL.md"]!)
 })
