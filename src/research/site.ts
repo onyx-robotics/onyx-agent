@@ -69,7 +69,7 @@ export function ensureSite(
   slots = check(st)
   if (!slots)
     throw new Error(
-      "this machine's site doesn't run experiments on the computer itself: set slots under [site] in its site file (how many at a time; onyx site status says where the file is), then onyx site up"
+      "this machine's site doesn't run experiments on the computer itself: set slots under [site] in its site file (how many at a time; onyx site status says where the file is). The running site takes the change up by itself: then start the run again"
     )
   return { id: st?.siteId ?? null, slots }
 }
