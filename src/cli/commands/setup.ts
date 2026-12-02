@@ -280,12 +280,13 @@ needs none of this: onyx site up.`,
         const settings = running
           ? [
               "Settings you may want to change: how many experiments it runs at a time. That's",
-              `slots in ${siteFile}; after a change: onyx site up.`,
+              `slots in ${siteFile}. The running site takes a change`,
+              "up by itself.",
             ]
           : [
               "Settings you may want to change: the site runs 2 experiments at a time, to start",
               `with. That's slots in ${siteFile} (made when the site first`,
-              "starts); after a change: onyx site up.",
+              "starts). The running site takes a change up by itself.",
             ]
         for (const l of ["", ...note, "", ...settings]) c.out.line(l && `  ${l}`)
       }

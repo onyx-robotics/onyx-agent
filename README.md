@@ -40,7 +40,7 @@ The installer stops before installing anything only if it can't run on the machi
    - it signs you in: your browser opens on a page that shows a code, and you approve it there;
    - with choice 1, it makes the machine your own site with that same sign-in, and starts it. There's nothing more to approve. An org admin's browser goes on from the approval to the org's Sites page, where the machine comes online a few seconds later.
 
-   Your own site runs only your own research runs' experiments, never anyone else's. It runs as a background service that starts again at every login (`onyx site status`, `onyx site down`), two experiments at a time: to change that, set `slots` in `~/.config/onyx-site/site.toml`, then `onyx site up`.
+   Your own site runs only your own research runs' experiments, never anyone else's. It runs as a background service that starts again at every login (`onyx site status`, `onyx site down`), two experiments at a time: to change that, set `slots` in `~/.config/onyx-site/site.toml`. The running site takes the change up by itself, within a few seconds.
 
    Choice 1 also installs [uv](https://docs.astral.sh/uv/), which the site runner is installed with, after asking.
 
@@ -81,7 +81,7 @@ Choice 3: a machine with hardware that runs experiments for other people's resea
 
    Without `--shared`, on a machine set up for research, `onyx site up` makes (or restarts) your own site instead. `onyx site down` stops a site; `onyx site status` shows its units and its sync with the app.
 
-2. **Add its units and drivers**, following [docs/sites/SETUP.md](docs/sites/SETUP.md), or let your coding agent do it in step 2 above. `onyx site up` again takes up a changed site file.
+2. **Add its units and drivers**, following [docs/sites/SETUP.md](docs/sites/SETUP.md), or let your coding agent do it in step 2 above. The running site takes up a changed site file by itself; only a change to a driver's own code needs a restart (`onyx site down`, then `onyx site up`).
 
 ## Run research
 
