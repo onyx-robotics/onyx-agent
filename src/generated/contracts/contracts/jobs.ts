@@ -49,6 +49,11 @@ export const jobSubmit = z.object({
   priority: z.number().int().min(-JOB_PRIORITY_MAX).max(JOB_PRIORITY_MAX).default(0),
   /** only this unit will do */
   pin: itemRef.optional(),
+  /**
+   * a job it comes after (in this call or an earlier one): it isn't offered to a unit until that
+   * one has succeeded, and ends with it if it fails or is cancelled (docs/jobs.md, "Stages")
+   */
+  after: uuid.optional(),
   /** how many times to try again after a failure that isn't the job's own (default: none) */
   retries: z.number().int().min(0).max(100).default(0),
   /** give up waiting after this long */
