@@ -220,6 +220,26 @@ git push git@github.com:you/project.git HEAD:refs/heads/x  # from any clone: ref
 For an https URL, use `token_file` instead: a file holding a fine-grained token with read-only
 access to that repository's contents.
 
+### Gates
+
+A gate makes every job for one kind of unit first pass on another: a robot, after its simulator. It's optional, it's declared here, with the drivers, and the app applies it to every job sent to the gated type, whoever sends it and from wherever. Declare it in the site file of the site that runs the simulator:
+
+```toml
+[site]
+slots = 1                                   # compute: the gate's scoring runs here
+
+[gates."acme.arm"]                          # the gated type: the robot
+on = "acme.arm_sim"                         # what a job has to pass on first: a unit type of this site
+scorer = ["python3", "/opt/acme/gate.py"]   # says whether a run passed
+limits = "/opt/acme/limits.json"            # the limits a run has to stay within (optional)
+description = "no joint over 8 A, every pose reached"   # shown to whoever submits
+```
+
+- **`scorer`** is run after the simulator's run, on this machine, with the run's files in `$ONYX_RECORD` (`_onyx/run.json` among them: how the run went). Exit 0 means passed; anything else failed, and the end of its output is the reason the submitter gets. It decides only that: no metrics come from it, and an experiment's own scorer is another thing (the research project's).
+- **`limits`** is data, given to the drivers of both types as `limits` in a job's params. A driver that crosses one says so (`conditions["violation"] = {"limit", "value", "bound", "at_s"}`, or for a program run by `local_program`, a `violation.json` in `$ONYX_OUT`), and, when the job's params have `stop_at_limit` (every gate run does), stops there. A run stopped at a limit has failed its gate without the scorer being run. Other runs on the simulator note the first limit they cross and carry on.
+- **What then happens to a job for the robot:** the app queues a run of it on `on`, then the gate's scoring, then the job itself, which is offered to the robot's site only if the scoring passed.
+- **Taking it off:** remove the section. The running site reports the change and the type is ungated.
+
 ## 4. Enrol the site
 
 ```bash

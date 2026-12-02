@@ -46,7 +46,7 @@ import {
   upsert,
 } from "./platform"
 import { preflight } from "./preflight"
-import { basePrompt, varopPrompt, workerPrompt } from "./prompts"
+import { basePrompt, gateText, varopPrompt, workerPrompt } from "./prompts"
 import {
   baseSession,
   type ExperimentResult,
@@ -140,6 +140,12 @@ export function writeShim(run: RunDir, self = selfCommand()) {
 
 // ---------------------------------------------------------------- setup
 
+/** The gates on this config's endpoints, as the app has them now (none if it can't say). */
+async function gatesOf(onyx: OnyxClient, cfg: ResearchConfig) {
+  const { gates } = await onyx.listGates().catch(() => ({ gates: [] }))
+  return gates.filter((g) => cfg.endpoints.some((e) => e.type === g.type))
+}
+
 /** The config's endpoint types and metrics, in the org's registry (what's there stays as it is). */
 async function declareVocabulary(onyx: OnyxClient, cfg: ResearchConfig, log: (m: string) => void) {
   const mine = vocabularyOf(cfg)
@@ -222,7 +228,7 @@ export async function setup(cfgPath: string) {
   )
   const r = await runAgent({
     agent: cfg.agent,
-    prompt: basePrompt(cfg),
+    prompt: basePrompt(cfg, await gatesOf(onyx, cfg)),
     model: modelFor(cfg, "base"),
     cwd: repo,
     env: agentEnv(run, cfg, base),
@@ -396,6 +402,9 @@ export class Supervisor {
       related,
       ...(w.measurement ? { measurement: this.cfg.measurement } : {}),
       limits: timeLimits(this.run, this.cfg),
+      gates: (await gatesOf(this.onyx, this.cfg))
+        .map((g) => `- \`${g.type}\`:${gateText([g], g.type)}`)
+        .join("\n"),
     })
   }
 
@@ -1018,7 +1027,7 @@ export class Supervisor {
       ? `\nAbout the run${r.ran?.staged && Object.keys(r.ran.numbers).length ? ", from its driver" : ""} (information, not its metrics): ${about.join(", ")}.`
       : ""
     const staged = r.ran?.staged
-      ? ` They are the run's record; score/ holds its scoring's, and gate/ its gate's when that's why it failed.`
+      ? ` They are the run's record; score/ holds its scoring's. When it failed its endpoint's gate, gate/ holds what it ran on the gate's kind of unit instead.`
       : ""
     return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : ""}.${run}${files}${files && staged}\nLog (its end):\n${r.logTail}`
   }
@@ -1101,14 +1110,16 @@ export class Supervisor {
     const files = run
       ? [...(await into(run, null, "")), ...(await into(id, listed, "score"))]
       : await into(id, listed, "")
+    // its run's kind of unit may be gated (docs/jobs.md, "Gates"): the app then put the run
+    // behind a run on the gate's kind and the gate's scoring of it, and says which on the run
     let gateLine = ""
-    if (!ok && typeof props.gate === "string") {
-      const gate = await this.stageSummary(props.gate).catch(() => null)
-      if (gate) {
-        if (gate.run) files.push(...(await into(gate.run, null, "gate")))
-        files.push(...(await into(props.gate, null, gate.run ? "gate/score" : "gate")))
-        gateLine = `its gate (${gate.endpoint}): ${gate.outcome ?? "not ended"}${gate.why ? `, ${gate.why}` : ""} ${JSON.stringify(gate.metrics)}\n`
-      }
+    const gate = !ok && run ? await this.gateOf(run).catch(() => null) : null
+    if (gate) {
+      files.push(...(await into(gate.run, null, "gate")))
+      files.push(...(await into(gate.job, null, "gate/score")))
+      gateLine = gate.failed
+        ? `IT DID NOT RUN ON ${String(props.endpoint)}: it failed that endpoint's gate on ${gate.on}, so nothing was sent to ${String(props.endpoint)}. The gate: ${gate.why}. What it ran on ${gate.on} is in gate/ (its log is gate/${SITE_LOG}; how the gate judged it, gate/score/${SITE_LOG}).\n`
+        : `its gate on ${gate.on}: ${gate.outcome}\n`
     }
     // the log that says what happened: the stage that failed, when the experiment ended with what
     // it waited on; else its own (its scoring's, for one that's scored)
@@ -1143,23 +1154,26 @@ export class Supervisor {
     )
   }
 
-  /** A stage that is an experiment of its own (a gate): how it ended, and its numbers. */
-  private async stageSummary(id: string) {
-    const job = (await this.onyx.getJob(id)) as {
-      outcome: string | null
-      failure: string | null
-      reason: string | null
-    }
-    const item = (await this.onyx.getEntity(id)) as {
+  /** The gate a run was put behind, if its kind of unit is gated: its jobs and how it ended. */
+  private async gateOf(run: string) {
+    const item = (await this.onyx.getEntity(run)) as {
       props: Record<string, unknown>
-      metrics: { property: string; value: number }[]
     }
+    const p = item.props ?? {}
+    if (typeof p.gate !== "string" || typeof p.gate_run !== "string") return null
+    const g = (await this.onyx.getEntity(p.gate)) as {
+      statusClass?: string
+      status?: string
+      props: Record<string, unknown>
+    }
+    const outcome = String(g.statusClass ?? g.status ?? "not ended")
     return {
-      endpoint: String(item.props?.endpoint ?? "its endpoint"),
-      run: typeof item.props?.run === "string" ? item.props.run : null,
-      outcome: job.outcome,
-      why: job.outcome === "succeeded" ? "" : `${job.failure ?? "failed"}: ${job.reason ?? ""}`,
-      metrics: Object.fromEntries((item.metrics ?? []).map((m) => [m.property, m.value])),
+      run: p.gate_run,
+      job: p.gate,
+      on: String(g.props?.gate_on ?? "its gate's kind of unit"),
+      outcome,
+      failed: outcome === "failed" || outcome === "cancelled",
+      why: String(g.props?.failure_reason ?? g.props?.reason ?? outcome),
     }
   }
 

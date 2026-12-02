@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { researchConfig, type LoadedConfig } from "./config"
-import { basePrompt, varopPrompt, workerPrompt } from "./prompts"
+import { basePrompt, gateText, varopPrompt, workerPrompt } from "./prompts"
 
 test("each role is told its skill, and the base agent the run's brief with every guide", () => {
   const root = mkdtempSync(join(tmpdir(), "onyx-prompts-"))
@@ -56,4 +56,13 @@ test("each role is told its skill, and the base agent the run's brief with every
   expect(varopPrompt("the board")).toContain("# Working as the var-op")
   // the front matter names a skill to Claude Code; agents get only its instructions
   for (const p of [base, worker]) expect(p).not.toContain("description: How to work")
+})
+
+test("an agent is told an endpoint is gated before it sends anything there", () => {
+  const gates = [{ type: "arm.real", on: "arm.sim", description: "no joint over 8 A" }]
+  const said = gateText(gates, "arm.real")
+  expect(said).toContain("first runs on `arm.sim`")
+  expect(said).toContain("no joint over 8 A")
+  expect(said).toContain("never run here")
+  expect(gateText(gates, "arm.sim")).toBe("")
 })

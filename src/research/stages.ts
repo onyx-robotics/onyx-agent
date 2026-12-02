@@ -6,8 +6,8 @@
  * - an experiment is run, then judged: the run is a plain job that leaves a record, and the
  *   experiment itself is the scoring of that record by its endpoint's `scorer`, on compute,
  *   after it. A run never judges itself;
- * - an endpoint with a `gate` waits for the same commit to pass on the gate's endpoint, which is
- *   an experiment of its own (kind `gate`), with its own run and scoring.
+ * - a gate isn't made here: where the run's kind of unit is gated, the app puts the run behind
+ *   its gate when it's submitted (docs/jobs.md, "Gates"), and says so in its answer.
  *
  * Whatever the stages, the experiment's id is the id of the job that carries its metrics, so
  * everything that reads an experiment reads that one.
@@ -34,8 +34,6 @@ export interface ExperimentSpec {
   /** the experiment's id: its last stage's */
   id: string
   endpoint: Endpoint
-  /** every endpoint of the config: a gate is one of them */
-  endpoints: Endpoint[]
   remote: string
   /** the commit under test, and a branch it's on (for remotes that refuse fetching by sha) */
   commit: string
@@ -59,21 +57,7 @@ const unitOf = (ep: Endpoint) => (ep.site ? ep.type : COMPUTE)
 
 /** The jobs of an experiment, in the order they run. The last one is the experiment. */
 export function experimentJobs(x: ExperimentSpec): StageJob[] {
-  const gate = x.endpoint.gate ? x.endpoints.find((e) => e.type === x.endpoint.gate) : undefined
-  const jobs: StageJob[] = []
-  let after: string | undefined
-  if (gate) {
-    const id = x.newId()
-    jobs.push(
-      ...stages(x, gate, id, undefined, `gate: ${x.name}`.slice(0, 500), {
-        kind: "gate",
-        gate_for: x.id,
-      })
-    )
-    after = id
-  }
-  jobs.push(...stages(x, x.endpoint, x.id, after, x.name, after ? { gate: after } : {}))
-  return jobs
+  return stages(x, x.endpoint, x.id, undefined, x.name, {})
 }
 
 function stages(

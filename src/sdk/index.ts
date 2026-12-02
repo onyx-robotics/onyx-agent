@@ -30,6 +30,7 @@ import type {
   RunnerSyncInput,
   RunnerSyncResult,
   SubmitJobsResult,
+  UnitGate,
   UploadedFile,
 } from "../generated/contracts/contracts"
 import type {
@@ -307,6 +308,14 @@ export class OnyxClient {
     return this.request<SubmitJobsResult>("POST", "/jobs", {
       jobs: jobs.map((j) => ({ id: uuidv7(), ...j })),
     })
+  }
+
+  /**
+   * The org's gates (docs/jobs.md, "Gates"): a job for `type` first has to pass on `on`. The app
+   * applies them when a job is submitted; this is to know before.
+   */
+  listGates() {
+    return this.request<{ gates: UnitGate[] }>("GET", "/units/gates")
   }
 
   /** What's in flight. */

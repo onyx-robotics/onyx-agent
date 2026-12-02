@@ -38,12 +38,10 @@ const endpoint = z.object({
    */
   scorer: z.string().default(""),
   /**
-   * another endpoint of this config every experiment here has to pass first (its `type`): the
-   * same commit and packet run there, and this endpoint's run waits for it and is never started
-   * if it fails. A simulator before hardware. What passing means is the gate's own `scorer`:
-   * a scorer that fails
+   * no longer a campaign's to set: a gate belongs to whoever runs the systems, is declared with
+   * their drivers on the site, and is applied by the app to every job (docs/jobs.md, "Gates")
    */
-  gate: z.string().optional(),
+  gate: z.unknown().optional(),
   /**
    * run by a site (docs/jobs.md, "Personal runners": a site takes anyone's jobs, a run's too), not
    * by this run's supervisor: it doesn't offer the unit, the site fetches the experiment's commit
@@ -103,12 +101,8 @@ export const researchConfig = z.object({
       "an endpoint needs a scorer: the command that turns what its run left ($ONYX_RECORD) into the metrics. A run never judges itself"
     )
     .refine(
-      (eps) =>
-        eps.every((e) => {
-          const g = e.gate === undefined ? undefined : eps.find((x) => x.type === e.gate)
-          return e.gate === undefined || (g !== undefined && g !== e && g.gate === undefined)
-        }),
-      "an endpoint's gate is another endpoint of this config, which has no gate of its own"
+      (eps) => eps.every((e) => e.gate === undefined),
+      "an endpoint's gate isn't set in the campaign's config: it's declared with the drivers, in the site file ([gates]), and the app applies it to every job"
     ),
   /**
    * the coding agent the run's agents are sessions of, signed in on this machine: one of

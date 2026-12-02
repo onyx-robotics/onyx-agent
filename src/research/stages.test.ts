@@ -19,7 +19,6 @@ function jobsOf(endpoints: Record<string, unknown>[], type: string) {
   return experimentJobs({
     id: "exp",
     endpoint: cfg.endpoints.find((e) => e.type === type)!,
-    endpoints: cfg.endpoints,
     remote: cfg.remote,
     commit: "c0ffee",
     branch: "worker/1",
@@ -64,33 +63,11 @@ test("an experiment is run, then judged: the experiment is the scoring of the ru
   expect(exp!.links).toEqual([{ rel: "tests", dst: "hyp" }])
 })
 
-test("a gated endpoint's run waits for the same commit to pass its gate, an experiment of its own", () => {
-  const jobs = jobsOf(
-    [
-      { type: "arm.sim", run: "sh sim.sh", scorer: "python judge.py --at-least 0.9" },
+test("a gate isn't the campaign's to set: it's declared with the drivers, and the app applies it", () => {
+  expect(() =>
+    config([
+      { type: "arm.sim", site: true, scorer: "python judge.py" },
       { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.sim" },
-    ],
-    "arm.real"
-  )
-  expect(jobs.map((j) => [j.id, j.on, j.after, j.props.endpoint, j.props.stage ?? null])).toEqual([
-    ["new-2", "onyx.compute", undefined, "arm.sim", "run"],
-    ["new-1", "onyx.compute", "new-2", "arm.sim", "score"],
-    ["new-3", "arm.real", "new-1", "arm.real", "run"],
-    ["exp", "onyx.compute", "new-3", "arm.real", "score"],
-  ])
-  expect(jobs[1]!.props).toMatchObject({ kind: "gate", gate_for: "exp" })
-  expect(jobs[3]!.props).toMatchObject({ kind: "measure", gate: "new-1" })
-})
-
-test("a gate is another endpoint of the config, with no gate of its own", () => {
-  const sim = { type: "arm.sim", run: "sh sim.sh", scorer: "python judge.py" }
-  for (const endpoints of [
-    [sim, { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.bench" }],
-    [sim, { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.real" }],
-    [
-      { ...sim, gate: "arm.real" },
-      { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.sim" },
-    ],
-  ])
-    expect(() => config(endpoints)).toThrow()
+    ])
+  ).toThrow("declared with the drivers")
 })

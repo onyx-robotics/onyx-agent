@@ -11,6 +11,7 @@ import { join } from "node:path"
 
 import { SKILLS } from "../skills"
 
+import type { UnitGate } from "../generated/contracts/contracts"
 import type { LoadedConfig } from "./config"
 import { limitsText } from "./limits"
 
@@ -36,15 +37,26 @@ function guide(c: LoadedConfig, path: string): string {
     : `(no guide at ${path})`
 }
 
+/**
+ * What a gate on an endpoint means for whoever sends it experiments: said before they send one
+ * (the brief, a worker's prompt), since the app applies it whatever they do.
+ */
+export function gateText(gates: UnitGate[], type: string): string {
+  const g = gates.find((x) => x.type === type)
+  return g
+    ? ` **Gated:** every experiment sent here first runs on \`${g.on}\` and has to pass its gate${g.description ? ` (${g.description})` : ""}. One that doesn't pass is never run here: it comes back failed, with the gate's result and the \`${g.on}\` run's files. The gate is the system's owner's, and can't be skipped or changed from this run.`
+    : ""
+}
+
 /** The run's brief: the facts every agent of the run works from. */
-export function runBrief(c: LoadedConfig): string {
+export function runBrief(c: LoadedConfig, gates: UnitGate[] = []): string {
   const metrics = c.metrics.map(
     (m) =>
       `- \`${m.key}\`: ${m.better} is better${m.label ? ` (${m.label}${m.unit ? `, ${m.unit}` : ""})` : ""}`
   )
   const endpoints = c.endpoints.map(
     (e) =>
-      `- \`${e.type}\`: ${e.label}. Runs ${e.capacity} at a time${e.site ? ", on a site" : ""}. Time limit per experiment: ${e.timeoutS} s, a hard cutoff (it can change during the run: you'll be told).\n\n<guide endpoint="${e.type}" path="${e.guide}">\n${guide(c, e.guide)}\n</guide>`
+      `- \`${e.type}\`: ${e.label}. Runs ${e.capacity} at a time${e.site ? ", on a site" : ""}. Time limit per experiment: ${e.timeoutS} s, a hard cutoff (it can change during the run: you'll be told).${gateText(gates, e.type)}\n\n<guide endpoint="${e.type}" path="${e.guide}">\n${guide(c, e.guide)}\n</guide>`
   )
   return `# The run's brief
 
@@ -65,12 +77,12 @@ ${metrics.join("\n")}
 ${endpoints.join("\n\n")}`
 }
 
-export function basePrompt(c: LoadedConfig): string {
+export function basePrompt(c: LoadedConfig, gates: UnitGate[] = []): string {
   return `You are the base agent of an autoresearch run on this repository. How to work:
 
 ${skillBody(BASE_SKILL)}
 
-${runBrief(c)}`
+${runBrief(c, gates)}`
 }
 
 /** The var-op's wake: a fresh fork of the base agent, told its role and what the wake shows it. */
@@ -95,6 +107,8 @@ export function workerPrompt(w: {
   measurement?: string[]
   /** each endpoint's time limit per experiment now */
   limits: Record<string, number>
+  /** the endpoints that are gated now, as the app has them */
+  gates?: string
 }): string {
   return `You are now a worker of this run. The run's brief is above, in the base agent's first message. How to work:
 
@@ -109,7 +123,7 @@ Why: ${w.why}
 Your worktree is ${w.worktree}, a branch at commit ${w.baseCommit}, and your working directory.
 
 Time limit per experiment now: ${limitsText(w.limits)}.
-${w.measurement ? `\nThis is a measurement hypothesis: you may change the measurement (${w.measurement.join(", ")}) as well as the editable paths.\n` : ""}${w.cited ? `\nIt builds on these insights:\n${w.cited}\n` : ""}${w.related ? `\nRelated insights from the knowledge graph (\`onyx research ask <id> "<question>"\` asks their author):\n${w.related}\n` : ""}`
+${w.gates ? `\nGated endpoints now:\n${w.gates}\n` : ""}${w.measurement ? `\nThis is a measurement hypothesis: you may change the measurement (${w.measurement.join(", ")}) as well as the editable paths.\n` : ""}${w.cited ? `\nIt builds on these insights:\n${w.cited}\n` : ""}${w.related ? `\nRelated insights from the knowledge graph (\`onyx research ask <id> "<question>"\` asks their author):\n${w.related}\n` : ""}`
 }
 
 export function ghostPrompt(name: string, state: string, question: string): string {

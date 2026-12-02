@@ -70,7 +70,6 @@ export async function runGreedy(cfgPath: string, argv: string[]) {
       experimentJobs({
         id,
         endpoint: ep,
-        endpoints: cfg.endpoints,
         remote: cfg.remote,
         commit,
         branch: ref,

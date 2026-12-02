@@ -93,7 +93,8 @@ What your coding agent does in step 2 of the [Quickstart](#quickstart), by hand:
 
    - Name types and metrics `<namespace>.<name>`, and list every metric a scorer reports (each can have a `label` and `unit`): the run adds the ones your org doesn't have to its registry.
    - An endpoint on a site has `"site": true` instead of a `run` command (`driver`, in older configs).
-   - Every endpoint has a `scorer`: the command that turns what the run left (`$ONYX_RECORD`) into the metrics, as a step of its own after the run, whether a command or a site's driver ran it. A config without one is refused. A run's records can be scored again later by a newer scorer. `gate` names another endpoint every experiment has to pass first: a simulator before hardware.
+   - Every endpoint has a `scorer`: the command that turns what the run left (`$ONYX_RECORD`) into the metrics, as a step of its own after the run, whether a command or a site's driver ran it. A config without one is refused. A run's records can be scored again later by a newer scorer.
+   - A gate (a simulator every experiment has to pass before hardware) isn't set here: it's declared with the drivers, in the site file, and applied by the app to every job ([docs/sites/SETUP.md](docs/sites/SETUP.md), "Gates").
    - Optional: `capacity` and `timeoutS` per endpoint, `baseBranch`, `experimentsPerTask`, `agent` (`claude`, the default, or `codex`; changing it needs `setup` again) and `models` per role.
 
    Add `.onyx-research/` to `.gitignore`, then commit and push.

@@ -576,7 +576,6 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const jobs = experimentJobs({
         id,
         endpoint: ep,
-        endpoints: e.cfg.endpoints,
         remote: e.cfg.remote,
         commit,
         branch: w.branch,
@@ -594,12 +593,14 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         createdBy: e.agent,
         newId: () => e.onyx.newId(),
       })
-      await e.onyx.submitJobs(jobs)
+      const sent = await e.onyx.submitJobs(jobs)
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
-      const path = [ep.gate ? `after it passes on ${ep.gate}` : "", "then scored"]
-        .filter(Boolean)
-        .join(", ")
-      return `experiment ${id} queued on ${ep.type}${path ? ` (${path})` : ""} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s. End your turn now: you'll be resumed with its result.`
+      // a gate on the endpoint's kind of unit, which the app put the run behind
+      const gate = sent.jobs.find((j) => j.gate)?.gate
+      const gated = gate
+        ? ` ${ep.type} is gated: this commit first runs on ${gate.on} and has to pass its gate${gate.description ? ` (${gate.description})` : ""}. If it doesn't pass, it will NOT run on ${ep.type} at all: you'll get the gate's result and the ${gate.on} run's files instead.`
+        : ""
+      return `experiment ${id} queued on ${ep.type} (then scored) at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s.${gated} End your turn now: you'll be resumed with its result.`
     },
   },
 
