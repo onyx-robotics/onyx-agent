@@ -264,11 +264,13 @@ export interface SiteRow {
   version: string | null
   createdAt: string
   revokedAt: string | null
+  /** a personal site's member, by name: it takes only their runs' jobs. null: shared */
+  owner: string | null
   /** the runner's last sync: what "online" is judged by */
   lastSyncAt: string | null
 }
 
-/** A file a job's run left on its site, with a link that works for a few minutes. */
+/** A file a job's run left on its site. */
 export interface JobFile {
   locator: string
   /** its path within the run */
@@ -276,9 +278,24 @@ export interface JobFile {
   contentHash: string | null
   sizeBytes: number | null
   mediaType: string | null
-  url: string
+  /** a link to download it, good until expiresAt; null: its site has no file server */
+  url: string | null
   expiresAt: string
+  /** where it is on the site's own machine, as the site said; null: it didn't */
+  sitePath: string | null
 }
+
+/** GET /jobs/:id/files */
+export interface JobFiles {
+  /** the site that holds them; null: the job left no files on a site */
+  site: { id: string; name: string } | null
+  /** the folder on the site's own machine that holds them, as the site said */
+  dir: string | null
+  files: JobFile[]
+}
+
+/** what a site says of a file's folder on its machine (a ref's `dir` prop): an absolute path */
+export const SITE_DIR_MAX = 1000
 
 /** The ref system a site-runner reports its files under: `<job>/<attempt>/<path>` on its file server. */
 export const SITE_FILES_SYSTEM = "onyx-site"
