@@ -17,6 +17,7 @@
 import { runGate } from "./gate"
 import { runGreedy } from "./greedy"
 import { declare, limit, plot, runResearch, setup, steer } from "./supervisor"
+import { rescore } from "./rescore"
 import { runTool } from "./tools"
 
 export const RESEARCH_USAGE = `onyx research vocabulary <repo>/onyx/research.json
@@ -25,6 +26,7 @@ onyx research run <repo>/onyx/research.json [--minutes <n>]
 onyx research steer <config> "<message>"
 onyx research plot <config>
 onyx research limit <config> [<endpoint> <seconds>]
+onyx research rescore <config>
 onyx research greedy <config> [--minutes <n>] [--margin <fraction>]
 onyx research help
 
@@ -33,7 +35,8 @@ hypotheses and workers test them on the project's endpoints (run) until the conf
 up; run again, it resumes (--minutes: with that much more time to propose). Both add the config's endpoint types and metrics the org doesn't have; vocabulary does only
 that. steer tells the var-op something; plot prints the run's plot in the app (a lane per track,
 its score over time); limit shows or changes the run's time limit per experiment on an endpoint
-(a hard cutoff, sent with each experiment); greedy runs the one-agent baseline to compare a run with.
+(a hard cutoff, sent with each experiment); rescore scores the run's kept records again by the
+measurement as it is now on the base branch (endpoints with a score command); greedy runs the one-agent baseline to compare a run with.
 Agents call the rest from their shells: onyx research help lists them, and onyx research
 <command> --help shows one. Needs a sign-in (onyx
 login) and the config's coding agent (agent, claude by default), signed in.`
@@ -74,6 +77,14 @@ export async function research(args: string[]): Promise<number> {
       if (v.stderr) console.error(v.stderr)
       return v.exit
     }
+    case "rescore":
+      if (!rest[0]) break
+      // the user's: a run's agents don't choose what judges them
+      if (process.env.ONYX_AGENT) {
+        console.error("a run's records are scored again by the user, not its agents")
+        return 2
+      }
+      return rescore(rest[0])
     case "limit":
       if (!rest[0]) break
       // the user's or the orchestrator's: a run's own agents don't change their limits

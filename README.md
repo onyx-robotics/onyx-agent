@@ -104,6 +104,7 @@ What your coding agent does in step 2 of the [Quickstart](#quickstart), by hand:
    onyx research setup onyx/research.json     # checks this machine; the base agent studies the repository
    onyx research run onyx/research.json       # agents propose and test changes until the minutes are up
    onyx research steer onyx/research.json "try caching the factorisation"
+   onyx research rescore onyx/research.json   # score the run's kept records again, after changing a scorer
    onyx research help                         # every research command
    ```
 

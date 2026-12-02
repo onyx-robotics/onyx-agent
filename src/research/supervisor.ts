@@ -59,7 +59,7 @@ import { selfCommand, shellQuote } from "./self"
 import { ensureSite } from "./site"
 import { boardText, relatedText, type Board } from "./tools"
 
-const slug = (s: string) =>
+export const slug = (s: string) =>
   s
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
