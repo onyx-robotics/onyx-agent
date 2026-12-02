@@ -95,6 +95,8 @@ const SITE_FILE_MAX = 20 * 1024 * 1024
 const SITE_FILES_MAX = 100 * 1024 * 1024
 /** the log a site's driver keeps beside a job's own files */
 const SITE_LOG = "_onyx/driver.log"
+/** how a run went, as the site says in its record */
+const RUN_FILE = "_onyx/run.json"
 /** how much of a worker's end-of-turn message the var-op is shown */
 const TURN_NOTE_MAX = 2_000
 /** how many related insights from the graph a resumed worker is shown */
@@ -989,7 +991,20 @@ export class Supervisor {
         ? `\nIts files (its log is ${SITE_LOG}), downloaded to ${r.filesDir}:\n${r.files.map((f) => `- ${f}`).join("\n")}`
         : `\nIt left no files.`
       : ""
-    return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : ""}.${files}\nLog (its end):\n${r.logTail}`
+    // about the run, apart from what it scored: these aren't what the experiment is judged by
+    const about = r.ran
+      ? [
+          r.ran.durationS !== null ? `it took ${r.ran.durationS} s` : "",
+          ...Object.entries(r.ran.numbers).map(([k, v]) => `${k}=${v}`),
+        ].filter(Boolean)
+      : []
+    const run = about.length
+      ? `\nAbout the run${r.ran?.staged && Object.keys(r.ran.numbers).length ? ", from its driver" : ""} (information, not its metrics): ${about.join(", ")}.`
+      : ""
+    const staged = r.ran?.staged
+      ? ` They are the run's record; score/ holds its scoring's, and gate/ its gate's when that's why it failed.`
+      : ""
+    return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : ""}.${run}${files}${files && staged}\nLog (its end):\n${r.logTail}`
   }
 
   // ------------------------------------------------------------ endpoints
@@ -1087,6 +1102,7 @@ export class Supervisor {
       : [run ? `score/${SITE_LOG}` : SITE_LOG]
     const logAt = logs.find((f) => files.includes(f))
     const log = logAt ? readFileSync(join(filesDir, logAt), "utf8") : ""
+    const ran = runFacts(join(filesDir, RUN_FILE), run !== null)
     const tail =
       gateLine + (typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log)
     this.state.results[id] = {
@@ -1100,6 +1116,7 @@ export class Supervisor {
       kind: String(props.kind ?? "measure"),
       ...(typeof props.measurement === "string" ? { measurement: props.measurement } : {}),
       logTail: (why ? `${why}\n` : "") + tail.slice(-LOG_TAIL),
+      ...(ran ? { ran } : {}),
       filesDir,
       files,
       endedAt: Date.now(),
@@ -1336,6 +1353,31 @@ export async function runResearch(cfgPath: string, opts: { minutes?: number } = 
 }
 
 /** A job's files, copied from this machine's site's folder into a worker's: what was copied, by path. */
+/**
+ * How a run went, from its record (`_onyx/run.json`, written by the site): how long it took and,
+ * of a run a scorer judges (`staged`), what its driver measured. Null from a site that writes none.
+ */
+export function runFacts(path: string, staged: boolean) {
+  if (!existsSync(path)) return null
+  try {
+    const said = JSON.parse(readFileSync(path, "utf8")) as {
+      duration_s?: unknown
+      numbers?: unknown
+    }
+    const numbers: Record<string, number> = {}
+    if (staged && said.numbers && typeof said.numbers === "object")
+      for (const [k, v] of Object.entries(said.numbers))
+        if (typeof v === "number" && Number.isFinite(v)) numbers[k] = v
+    return {
+      durationS: typeof said.duration_s === "number" ? said.duration_s : null,
+      numbers,
+      staged,
+    }
+  } catch {
+    return null
+  }
+}
+
 function copyFiles(from: string, to: string): string[] {
   if (!existsSync(from)) return []
   cpSync(from, to, { recursive: true })

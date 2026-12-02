@@ -80,6 +80,11 @@ export interface ExperimentResult {
   /** which measurement it ran with (git.ts measurementOf): only results with the same compare */
   measurement?: string
   logTail: string
+  /**
+   * about its run, from the record (the site's `_onyx/run.json`): how long it took, and what its
+   * driver measured when a scorer judges it. Information, never the experiment's metrics
+   */
+  ran?: { durationS: number | null; numbers: Record<string, number>; staged: boolean }
   /** a site's experiment: where its files were downloaded to, and their paths in it */
   filesDir?: string
   files?: string[]
