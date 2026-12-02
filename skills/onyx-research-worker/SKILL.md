@@ -13,6 +13,7 @@ You test **one hypothesis**: you implement it, run experiments on the endpoints 
 - **Your worktree:** a branch at that commit, and your working directory. Work only there, and edit only the editable paths. The measurement paths change only in a measurement hypothesis: `experiment` refuses a commit that changes them otherwise.
 - **The run's brief** (the base agent's first message, in your context): the goal, the metrics, the editable and measurement paths, and each endpoint with its guide and its time limit per experiment.
 - **Your shell runs only:** `onyx research`, and read-only git (status, diff, log, show), with read-only helpers (`cd`, `ls`, `cat`, `head`, `tail`, `grep`, `wc`, `echo`, `pwd`). Anything else, a program, a script, a search, is refused. A refused command is refused on its own: the rest of your shell still works, `onyx research` included.
+- **You read only your worktree and your experiments' files.** Your file tools and your shell's reads are refused anywhere else on the machine, and so is a variable in a command (`$NAME`): write out what you mean.
 
 ## Experiments run on the endpoints, through the queue
 

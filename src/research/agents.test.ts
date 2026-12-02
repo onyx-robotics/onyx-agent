@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -7,7 +7,7 @@ import { NO_TOOLS, readOnlyTools, runAgent, workerTools } from "./agents"
 
 /** A `claude` first on PATH that runs `body` (sh), and the run options to use it. */
 function fakeClaude(body: string) {
-  const dir = mkdtempSync(join(tmpdir(), "onyx-agents-"))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "onyx-agents-")))
   const bin = join(dir, "claude")
   writeFileSync(bin, `#!/bin/sh\n${body}\n`)
   chmodSync(bin, 0o755)
@@ -37,13 +37,13 @@ test("an agent's turn reports its session, what it said, and the commands it had
   })
 })
 
-/** The arguments `claude` was called with, one per line. */
+/** The arguments `claude` was called with, one per line, and where it ran. */
 async function argsFor(tools: Parameters<typeof runAgent>[0]["tools"]) {
   const run = fakeClaude(
     `printf '%s\\n' "$@" > "$(dirname "$0")/args"; echo '{"session_id":"s","result":"","is_error":false}'`
   )
   await runAgent({ ...run, tools })
-  return readFileSync(join(run.cwd, "args"), "utf8").trimEnd().split("\n")
+  return { args: readFileSync(join(run.cwd, "args"), "utf8").trimEnd().split("\n"), dir: run.cwd }
 }
 
 const after = (args: string[], flag: string) => {
@@ -54,47 +54,54 @@ const after = (args: string[], flag: string) => {
 
 // a worker edits the code, but its shell runs only onyx research and read-only git: a program, a
 // script or a search of its own is refused, so it's an experiment
-test("a worker edits code, and runs only onyx research and read-only git", async () => {
-  const args = await argsFor(workerTools())
+test("a worker edits code in its directories, and runs only onyx research and read-only git", async () => {
+  const { args, dir } = await argsFor(workerTools())
   expect(after(args, "--tools")).toEqual(["Bash", "Read", "Edit", "Write", "Glob", "Grep"])
-  expect(after(args, "--allowedTools")).toEqual([
-    "Read",
-    "Edit",
-    "Write",
-    "Glob",
-    "Grep",
+  const allow = after(args, "--allowedTools")
+  expect(allow).toEqual([
+    // its file tools only where it works: bare, Read would read any file on the machine
+    `Read(/${dir}/**)`,
+    `Edit(/${dir}/**)`,
     "Bash(onyx research *)",
-    "Bash(git status*)",
-    "Bash(git diff*)",
-    "Bash(git log*)",
-    "Bash(git show*)",
+    "Bash(git status)",
+    "Bash(git status *)",
+    "Bash(git diff)",
+    "Bash(git diff *)",
+    "Bash(git log)",
+    "Bash(git log *)",
+    "Bash(git show)",
+    "Bash(git show *)",
     // helpers that read or print, so `cd x && …`, `… | tail` and `…; echo $?` still pass
     "Bash(cd *)",
-    "Bash(ls*)",
+    "Bash(ls)",
+    "Bash(ls *)",
     "Bash(cat *)",
-    "Bash(head*)",
-    "Bash(tail*)",
+    "Bash(head)",
+    "Bash(head *)",
+    "Bash(tail)",
+    "Bash(tail *)",
     "Bash(wc *)",
     "Bash(grep *)",
-    "Bash(echo*)",
+    "Bash(echo)",
+    "Bash(echo *)",
     "Bash(pwd)",
   ])
+  // a prefix with no space before its `*` would match another command (`ls*` lets `lsof` run)
+  expect(allow.filter((r) => /[^ (]\*\)$/.test(r) && r.startsWith("Bash("))).toEqual([])
   // nothing that runs a program: no python, no interpreter, no wildcard Bash
-  expect(after(args, "--allowedTools").some((r) => /python(?! run\.py)|Bash\(\*\)/.test(r))).toBe(
-    false
-  )
+  expect(allow.some((r) => /python(?! run\.py)|Bash\(\*\)/.test(r))).toBe(false)
   expect(after(args, "--permission-mode")).toEqual(["dontAsk"])
 })
 
 // the base agent and the var-op: no Edit or Write at all, and a shell for only their commands, each
 // rule one argument though it has spaces in it
 test("a read-only agent can't write, and runs only its own commands", async () => {
-  const args = await argsFor(readOnlyTools(["python bench.py --samples 8", "onyx research *"]))
+  const { args, dir } = await argsFor(
+    readOnlyTools(["python bench.py --samples 8", "onyx research *"])
+  )
   expect(after(args, "--tools")).toEqual(["Read", "Glob", "Grep", "Bash"])
   expect(after(args, "--allowedTools")).toEqual([
-    "Read",
-    "Glob",
-    "Grep",
+    `Read(/${dir}/**)`,
     "Bash(python bench.py --samples 8)",
     "Bash(onyx research *)",
   ])
@@ -102,8 +109,63 @@ test("a read-only agent can't write, and runs only its own commands", async () =
   expect(after(args, "--permission-mode")).toEqual(["dontAsk"])
 })
 
+// the user's and the repository's settings (a `.claude/settings.json` in the worktree, say) could
+// allow anything or add hooks and MCP servers: none apply, and the run's gate is the hook
+test("no settings but the run's: its gate as the hook, file tools confined to its directories", async () => {
+  const { args } = await argsFor(workerTools())
+  expect(after(args, "--setting-sources")).toEqual([""])
+  expect(args).toContain("--strict-mcp-config")
+  expect(args).toContain("--restricted")
+  const settings = JSON.parse(after(args, "--settings")[0]!) as {
+    hooks: { PreToolUse: { matcher: string; hooks: { type: string; command: string }[] }[] }
+  }
+  expect(settings.hooks.PreToolUse).toHaveLength(1)
+  expect(settings.hooks.PreToolUse[0]!.matcher).toBe("*")
+  expect(settings.hooks.PreToolUse[0]!.hooks[0]!.command).toContain("'research' 'gate' ")
+})
+
+test("what the gate refused is among a turn's refusals", async () => {
+  const run = fakeClaude(
+    `echo '{"command":"cat /etc/hosts"}' >> "$(dirname "$0")/agent.log.gate.json.denied"; echo '{"session_id":"s","result":"","is_error":false,"permission_denials":[{"tool_input":{"command":"python x.py"}}]}'`
+  )
+  const r = await runAgent({ ...run, tools: workerTools() })
+  expect(r.denied).toEqual(["python x.py", "cat /etc/hosts"])
+})
+
+// a token in the supervisor's environment would be the agent's to print (`echo $TOKEN`, a note)
+test("an agent's environment is what it needs, not the supervisor's whole environment", async () => {
+  const saved = { ...process.env }
+  process.env.ONYX_TOKEN = "user-sign-in"
+  process.env.ONYX_API_KEY = "user-key"
+  process.env.SOME_SECRET = "s3cret"
+  process.env.GITHUB_TOKEN = "gh"
+  try {
+    const run = fakeClaude(
+      `env > "$(dirname "$0")/env"; echo '{"session_id":"s","result":"","is_error":false}'`
+    )
+    await runAgent({ ...run, env: { ONYX_RESEARCH_RUN: "/runs/r" }, addDirs: ["/exp"] })
+    const env = Object.fromEntries(
+      readFileSync(join(run.cwd, "env"), "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])
+    )
+    for (const k of ["ONYX_TOKEN", "ONYX_API_KEY", "SOME_SECRET", "GITHUB_TOKEN"])
+      expect([k, env[k]]).toEqual([k, undefined])
+    expect(env.HOME).toBe(saved.HOME!)
+    expect(env.PATH).toBe(process.env.PATH!)
+    expect(env.ONYX_RESEARCH_RUN).toBe("/runs/r")
+    // its onyx research reads only files in its directories
+    expect(env.ONYX_READABLE).toBe(`${run.cwd}:/exp`)
+  } finally {
+    for (const k of ["ONYX_TOKEN", "ONYX_API_KEY", "SOME_SECRET", "GITHUB_TOKEN"])
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+  }
+})
+
 test("a ghost has no tools", async () => {
-  const args = await argsFor(NO_TOOLS)
+  const { args } = await argsFor(NO_TOOLS)
   expect(after(args, "--tools")).toEqual([""])
   expect(args).not.toContain("--allowedTools")
 })
