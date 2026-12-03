@@ -71,6 +71,7 @@ onyx site driver install
   `--path` is the driver's folder in the repository. A private repository needs a read-only key the site can use ([SETUP.md](SETUP.md), "Giving the site read access").
 - **`--at` is what the site runs, named however your repository names it.** A commit or a tag: the driver stays exactly there until a person moves it. A branch: the site follows it, and `update` takes its newest commit. Left out, it's the repository's main branch, whichever branch a checkout is on.
 - **Releases are yours to define.** Tag them as you like and install or update to the tag (`--at v0.2.0`, `update my_rig --to v0.3.0`). On a shared site, pinning to a tag or a commit means nothing changes there until someone says which one.
+- **One system has one driver.** A driver whose unit type or units another driver on the site already has is refused, at install and at update, with whose they are.
 - **A folder that isn't a driver is refused,** and the site says which drivers the repository has at that commit.
 - **Installing is a person's.** It asks at a terminal, and `--yes` is theirs to type: an agent never installs or updates a driver.
 - **The driver's units appear in onyx-app** as soon as the running site takes it, which is within seconds. No site file edit and no restart.

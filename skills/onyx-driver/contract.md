@@ -97,6 +97,6 @@ A driver runs on onyx-site's Python. A library it imports is installed there (`u
 
 `health` and `try` take `--package <folder>` to work on a driver from elsewhere, and `--instance <id>` to pick one of its units.
 
-A site asks nothing of a repository's layout, branches or tags: only that the folder it's given holds a driver (`driver.toml`) at that commit. On a site a name is one driver's.
+A site asks nothing of a repository's layout, branches or tags: only that the folder it's given holds a driver (`driver.toml`) at that commit. On a site a name is one driver's, and so are a unit type and a unit's id: an install or update that would give one to a second driver is refused.
 
 A request `check()` refuses shows in `try` as a failed job with the fault's code and message, before anything starts: that's how to test refusals.
