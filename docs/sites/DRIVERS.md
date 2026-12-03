@@ -31,7 +31,7 @@ my_rig/
 - **How your repositories are laid out is yours.** One repository for all of an org's drivers, a driver beside each system's code, two versions of a driver in two folders: all work. A site asks only that the folder it's pointed at is a driver (it holds a `driver.toml`), at a commit.
 - **Where the folder goes:** in the git repository you're in, as a folder of it, which is right when that's the system's own repository. Outside a repository, it's `~/onyx-drivers/my_rig`, a repository made for it. A driver belongs with the hardware's code, not with a research project's: `driver new` refuses a repository a research run changes.
 - **Its name** is the `name` in its `driver.toml`: what `update`, `use` and `list` call it on a site. On one site a name is one driver's; a second driver with the same name is given another there (`install --as <name>`).
-- **`--type`** is the unit type experiments name: an asset type in your org's registry ([SETUP.md](SETUP.md), step 1).
+- **`--type`** is the unit type experiments name, `<namespace>.<name>`: an asset type in your org's registry. A new one needs nothing done there: installing the driver on a site adds it, under `label` in `driver.toml` ([SETUP.md](SETUP.md), step 1).
 - **Without `--run`** the driver runs a made-up job (it waits, and leaves one file), so everything below works before anything real is connected.
 
 ## Try it, from its folder
@@ -115,7 +115,8 @@ version = "0.1.0"                 # yours to raise; a result says it, and the co
 entry = "driver:MyRig"            # the class, module:Class
 
 [unit]
-type = "acme.rig"                 # what experiments name: an asset type in the org's registry
+type = "acme.rig"                 # what experiments name: an asset type in the org's registry,
+                                  # added there when a site installs this, if it's new
 label = "the bench arm, with its gripper"   # what it is, in a line
 fidelity = "hardware"             # sim | hil | hardware | build
 instances = [                     # one per resource; an entry's other keys are that one's config

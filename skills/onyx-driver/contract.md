@@ -61,8 +61,9 @@ version = "0.1.0"                # its author's label; a result says it, and the
 entry = "driver:ArmSim"          # the class, module:Class
 
 [unit]
-type = "arm.sim"                 # what experiments name: an asset type in the org's registry
-label = "…"                      # what it is, in a line
+type = "arm.sim"                 # what experiments name: an asset type in the org's registry.
+                                 # A new one is added there when a site installs the driver
+label = "…"                      # what it is, in a line: the type's name in the app
 fidelity = "sim"                 # sim | hil | hardware | build. hardware and hil are reset
                                  # before and after every job
 instances = [{ id = "arm-sim-1" }]   # one per resource; an entry's other keys are that unit's

@@ -53,9 +53,11 @@ the machine, and the app shows where they are.
 
 ## 1. Prepare the organization
 
-Every unit a site offers has a **unit type**, which must be an asset type in the org's
-registry: onyx-app refuses a site's units if one of them has a type it doesn't know. The metrics
-its drivers report must be metrics there too, or onyx-app refuses them (the job still ends, as
+Every unit a site offers has a **unit type**, an asset type in the org's registry. A driver's
+own type, named `<namespace>.<name>` in its `driver.toml`, needs nothing done: when the driver is
+installed, the site's next sync adds a type the registry doesn't have, under the driver's
+`label`. A type with no namespace has to be there already: onyx-app refuses a site's units if one
+has a type it doesn't know and can't add. The metrics its drivers report must be metrics there too, or onyx-app refuses them (the job still ends, as
 `failed` / `invalid`).
 
 **To start, there's nothing to do here:** the built-in `hardware` pack, which every org has,

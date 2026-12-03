@@ -107,7 +107,7 @@ onyx site driver new <name> --type <namespace>.<what it is> --run "<the command 
 ```
 
 - **`<name>`**: lowercase letters, digits and `_`. It becomes `name` in `driver.toml`, which is what a site calls the driver.
-- **`--type`**: the unit type experiments ask for, an asset type in the org's registry (`onyx registry show types`): reuse one that fits.
+- **`--type`**: the unit type experiments ask for, `<namespace>.<name>`, an asset type in the org's registry (`onyx registry show types`): reuse one that fits. A new one needs no pack: the site adds it when the driver is installed, named by `label` in `driver.toml`, so write a `label` a person would recognise.
 - **`--run`**: the command that runs an experiment by hand today, from step 1. Left out, the driver runs a made-up job, which is fine for a first try before anything real is connected.
 - **`--dir`**: the folder the driver's folder is made in. Left out, it's the folder you're in when that's in a git repository, else `~/onyx-drivers`.
 

@@ -127,8 +127,13 @@ export const JOB_FAILURES = ["job", "unit", "infra", "invalid", "refused", "lost
 export const runnerUnit = z.object({
   /** its name for the unit, unique to the runner */
   key: z.string().min(1).max(200),
-  /** an asset type */
+  /**
+   * an asset type. One the registry hasn't, named `<pack>.<name>`, is added to it as a research
+   * endpoint (a driver's install is what registers its unit type)
+   */
   type: z.string().min(1),
+  /** what the type is, in a line: its label when this sync adds it to the registry */
+  typeLabel: z.string().min(1).max(500).optional(),
   name: z.string().min(1).max(500).optional(),
   capacity: z.number().int().min(1).max(100_000).default(1),
   /** how much of it is free now */
