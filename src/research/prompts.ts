@@ -12,6 +12,7 @@ import { join } from "node:path"
 import { SKILLS } from "../skills"
 
 import type { LoadedConfig } from "./config"
+import { git } from "./git"
 import { limitsText } from "./limits"
 
 const BASE_SKILL = SKILLS["onyx-research-base/SKILL.md"]!
@@ -29,11 +30,22 @@ export function skillBody(md: string): string {
     .trim()
 }
 
+/**
+ * An endpoint's guide: its path is the config root's, or the repository's (a config nested in a
+ * repository, like the editable and measurement paths, which are the repository's).
+ */
 function guide(c: LoadedConfig, path: string): string {
-  const p = join(c.root, path)
-  return existsSync(p)
-    ? readFileSync(p, "utf8").replace(/\r\n/g, "\n").trim()
-    : `(no guide at ${path})`
+  let top: string | undefined
+  try {
+    top = git(c.root, "rev-parse", "--show-toplevel")
+  } catch {
+    top = undefined // not in a repository
+  }
+  for (const base of [c.root, top]) {
+    const p = base && join(base, path)
+    if (p && existsSync(p)) return readFileSync(p, "utf8").replace(/\r\n/g, "\n").trim()
+  }
+  return `(no guide at ${path})`
 }
 
 /** The run's brief: the facts every agent of the run works from. */

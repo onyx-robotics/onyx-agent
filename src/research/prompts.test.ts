@@ -56,3 +56,32 @@ test("each role is told its skill, and the base agent the run's brief with every
   // the front matter names a skill to Claude Code; agents get only its instructions
   for (const p of [base, worker]) expect(p).not.toContain("description: How to work")
 })
+
+test("a config nested in a repository finds a guide by the repository's path", () => {
+  const top = mkdtempSync(join(tmpdir(), "onyx-prompts-repo-"))
+  Bun.spawnSync(["git", "init", "--quiet", top])
+  const root = join(top, "research", "rig")
+  mkdirSync(join(root, "onyx", "endpoints"), { recursive: true })
+  writeFileSync(join(root, "onyx", "endpoints", "bench.md"), "Times solve() thrice.\n")
+  const cfg: LoadedConfig = {
+    ...researchConfig.parse({
+      name: "t",
+      goal: "make it fast",
+      remote: "../remote.git",
+      editable: ["research/rig/solver.py"],
+      metrics: [{ key: "t.speedup", better: "higher" }],
+      endpoints: [
+        {
+          type: "t.bench",
+          label: "the bench",
+          guide: "research/rig/onyx/endpoints/bench.md",
+          driver: "x",
+          timeoutS: 120,
+        },
+      ],
+    }),
+    root,
+    path: join(root, "onyx", "research.json"),
+  }
+  expect(basePrompt(cfg)).toContain("Times solve() thrice.")
+})
