@@ -8,9 +8,24 @@
  * scorer is then written against those files by running it directly (`ONYX_RECORD=<that folder>`),
  * which takes seconds and commits nothing. `score` is the check that follows: the committed and
  * pushed scorer, run on the site as an experiment's scoring is, on the sample's record.
+ *
+ * Both work with whichever site runs the endpoint, on this machine or another: the record is read
+ * from this disk when its site is here and downloaded from the site's file server when it isn't,
+ * and the scoring runs on the site that holds the record. This machine needs a site of its own
+ * only for an endpoint with a `run` command, which runs on its compute.
  */
 import { execFileSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { parseArgs } from "node:util"
 
@@ -20,7 +35,7 @@ import { ensureClone, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
 import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
 import { COMPUTE, ensureSite } from "./site"
-import { runDirFor, runFacts, slug } from "./supervisor"
+import { downloadFiles, runDirFor, runFacts, slug } from "./supervisor"
 
 type Endpoint = LoadedConfig["endpoints"][number]
 
@@ -36,6 +51,50 @@ function endpointOf(cfg: LoadedConfig, type: string | undefined): Endpoint {
 }
 
 const sampleDir = (cfg: LoadedConfig, ep: Endpoint) => runDirFor(cfg).path("samples", ep.type)
+/** which job a sample is: kept beside its folder, since a site that serves no files leaves none */
+const sampleJob = (cfg: LoadedConfig, ep: Endpoint) =>
+  runDirFor(cfg).path("samples", `${ep.type}.json`)
+
+type Listed = Awaited<ReturnType<OnyxClient["jobFiles"]>>
+
+/** A job's file list, once the app has recorded where its files are (a moment after it ends). */
+async function filesOf(onyx: OnyxClient, id: string): Promise<Listed> {
+  let listed = await onyx.jobFiles(id)
+  for (let i = 0; i < 20 && listed.site === null; i++) {
+    await Bun.sleep(500)
+    listed = await onyx.jobFiles(id)
+  }
+  return listed
+}
+
+/** A job's files into dir: copied when its site's folder is on this disk, downloaded when not. */
+async function fetchInto(listed: Listed, dir: string): Promise<string[]> {
+  mkdirSync(dir, { recursive: true })
+  if (listed.dir !== null && existsSync(listed.dir)) {
+    cpSync(listed.dir, dir, { recursive: true })
+    return filesIn(dir)
+  }
+  return downloadFiles(listed.files, dir, (path, why) =>
+    console.error(`couldn't download ${path}: ${why}`)
+  )
+}
+
+/** Until a job has ended; says once, when it's still waiting for a unit, what it waits for. */
+async function ended(onyx: OnyxClient, id: string, waitingFor: string) {
+  type Job = {
+    state: string
+    outcome: string | null
+    failure: string | null
+    reason: string | null
+  }
+  let job: Job
+  for (let i = 0; ; i++) {
+    await Bun.sleep(1000)
+    job = (await onyx.getJob(id)) as Job
+    if (job.state === "ended") return job
+    if (i === 30 && job.state === "queued") console.error(`still waiting in line: ${waitingFor}`)
+  }
+}
 
 const filesIn = (dir: string) =>
   readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -56,7 +115,8 @@ export async function sample(cfgPath: string, argv: string[]): Promise<number> {
   const repo = run.path("repo")
   ensureClone(cfg.remote, repo, cfg.baseBranch)
   const commit = resolveCommit(repo, cfg.baseBranch)
-  const site = ensureSite(signIn(), (m) => console.error(m))
+  // an endpoint with a run command runs on this machine's own site; a site's, wherever its site is
+  if (!ep.site) ensureSite(signIn(), (m) => console.error(m))
   const key = await exchangeRunKey(slug(cfg.name), WORK_SCOPE)
   const onyx = new OnyxClient({ baseUrl: key.url, token: key.token })
   const id = onyx.newId()
@@ -82,32 +142,22 @@ export async function sample(cfgPath: string, argv: string[]): Promise<number> {
   console.error(
     `running ${ep.type} once at ${cfg.baseBranch} (${commit.slice(0, 10)}), job ${id}: waiting for it to end`
   )
-  let job: { state: string; outcome: string | null; failure: string | null; reason: string | null }
-  do {
-    await Bun.sleep(1000)
-    job = (await onyx.getJob(id)) as typeof job
-  } while (job.state !== "ended")
-  // the end can be visible a moment before the app has recorded where its files are: look again
-  let listed = await onyx.jobFiles(id)
-  for (let i = 0; i < 20 && listed.site === null; i++) {
-    await Bun.sleep(500)
-    listed = await onyx.jobFiles(id)
-  }
-  if (listed.dir === null || listed.site === null || listed.site.id !== site.id) {
-    console.error(
-      `it ended ${job.outcome}, on ${listed.site?.name ?? "a site"}: its files are on that machine, not this one (${listed.files.length} of them). Look at them there: onyx research score works on a record this machine's own site holds`
-    )
-    return 1
-  }
+  const job = await ended(
+    onyx,
+    id,
+    `no ${ep.site ? ep.type : COMPUTE} unit has taken it. Is a site that runs ${ep.type} up (onyx units)?`
+  )
+  const listed = await filesOf(onyx, id)
   const dir = sampleDir(cfg, ep)
   rmSync(dir, { recursive: true, force: true })
-  mkdirSync(dir, { recursive: true })
-  cpSync(listed.dir, dir, { recursive: true })
+  const got = await fetchInto(listed, dir)
+  // which job the sample is: what `score` scores, on the site that holds it
+  writeFileSync(sampleJob(cfg, ep), JSON.stringify({ job: id, site: listed.site?.name ?? null }))
   if (job.outcome !== "succeeded")
     console.error(`it ended ${job.outcome}: ${job.failure ?? ""} ${job.reason ?? ""}`.trim())
   const ran = runFacts(join(dir, "_onyx", "run.json"), true)
-  console.log(dir)
-  for (const f of filesIn(dir)) console.log(`  ${f}`)
+  console.log(`${dir}${listed.site ? `  (from ${listed.site.name})` : ""}`)
+  for (const f of got) console.log(`  ${f}`)
   if (ran)
     console.log(
       `about the run: ${[ran.durationS !== null ? `${ran.durationS} s` : "", ...Object.entries(ran.numbers).map(([k, v]) => `${k}=${v}`)].filter(Boolean).join(", ")}`
@@ -172,12 +222,9 @@ export async function score(cfgPath: string, argv: string[]): Promise<number> {
   })
   const cfg = loadConfig(cfgPath)
   const ep = endpointOf(cfg, o.endpoint)
-  const dir = sampleDir(cfg, ep)
   let sampled: string | null = null
   try {
-    const said = JSON.parse(readFileSync(join(dir, "_onyx", "run.json"), "utf8")) as {
-      job?: unknown
-    }
+    const said = JSON.parse(readFileSync(sampleJob(cfg, ep), "utf8")) as { job?: unknown }
     if (typeof said.job === "string") sampled = said.job
   } catch {
     /* no sample yet */
@@ -191,7 +238,6 @@ export async function score(cfgPath: string, argv: string[]): Promise<number> {
   ensureClone(cfg.remote, repo, cfg.baseBranch)
   const commit = resolveCommit(repo, cfg.baseBranch)
   const behind = unpushed(cfg.root, commit)
-  const site = ensureSite(signIn(), (m) => console.error(m))
   const key = await exchangeRunKey(slug(cfg.name), WORK_SCOPE)
   const onyx = new OnyxClient({ baseUrl: key.url, token: key.token })
   const id = onyx.newId()
@@ -218,26 +264,21 @@ export async function score(cfgPath: string, argv: string[]): Promise<number> {
     },
   ])
   console.error(
-    `scoring the sample record of ${ep.type} on the site, with the scorer at ${cfg.baseBranch} (${commit.slice(0, 10)}), job ${id}: waiting for it to end`
+    `scoring the sample record of ${ep.type} on the site that holds it, with the scorer at ${cfg.baseBranch} (${commit.slice(0, 10)}), job ${id}: waiting for it to end`
   )
   if (behind)
     console.error(
       `note: this checks the scorer as the remote's ${cfg.baseBranch} has it. Here there are ${behind}: commit and push to check those`
     )
-  let job: { state: string; outcome: string | null; failure: string | null; reason: string | null }
-  do {
-    await Bun.sleep(1000)
-    job = (await onyx.getJob(id)) as typeof job
-  } while (job.state !== "ended")
-  let listed = await onyx.jobFiles(id)
-  for (let i = 0; i < 20 && listed.site === null; i++) {
-    await Bun.sleep(500)
-    listed = await onyx.jobFiles(id)
-  }
-  const log =
-    listed.dir !== null && listed.site?.id === site.id && existsSync(join(listed.dir, SITE_LOG))
-      ? readFileSync(join(listed.dir, SITE_LOG), "utf8")
-      : ""
+  const job = await ended(
+    onyx,
+    id,
+    `a scoring runs on the site that holds the record, on its compute. Does that site offer ${COMPUTE} ([site] slots in its site file)?`
+  )
+  const listed = await filesOf(onyx, id)
+  const out = mkdtempSync(join(tmpdir(), "onyx-score-"))
+  await fetchInto(listed, out)
+  const log = existsSync(join(out, SITE_LOG)) ? readFileSync(join(out, SITE_LOG), "utf8") : ""
   process.stdout.write(log)
   if (job.outcome !== "succeeded") {
     console.error(

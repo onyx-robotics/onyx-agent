@@ -1204,44 +1204,11 @@ export class Supervisor {
     return { ended: job.state === "ended", metrics }
   }
 
-  /**
-   * A site's experiment's files, from the site's file server through the links the platform signs,
-   * into dir: what it downloaded, by path. A file too large, or past the total, is left on the site
-   * and listed as such.
-   */
-  private async download(
-    id: string,
-    list: { path: string; sizeBytes: number | null; url: string | null }[],
-    dir: string
-  ): Promise<string[]> {
-    const got: string[] = []
-    let total = 0
-    for (const f of list) {
-      const path = normalize(f.path)
-      if (path.startsWith("..") || path.startsWith("/")) continue
-      const size = f.sizeBytes ?? 0
-      if (size > SITE_FILE_MAX || total + size > SITE_FILES_MAX) {
-        got.push(`${path} (${Math.round(size / 1024)} KB: left on the site, too large)`)
-        continue
-      }
-      if (!f.url) {
-        // a site with no file server: its files stay where they are
-        got.push(`${path} (left on the site, which serves no files)`)
-        continue
-      }
-      try {
-        const res = await fetch(f.url)
-        if (!res.ok) throw new Error(`the site answered ${res.status}`)
-        const body = Buffer.from(await res.arrayBuffer())
-        mkdirSync(dirname(join(dir, path)), { recursive: true })
-        writeFileSync(join(dir, path), body)
-        total += body.length
-        got.push(path)
-      } catch (e) {
-        this.log(`experiment ${short(id)}: couldn't download ${path}: ${(e as Error).message}`)
-      }
-    }
-    return got
+  /** A site's experiment's files, downloaded into dir (downloadFiles): what it got, by path. */
+  private download(id: string, list: SiteFile[], dir: string): Promise<string[]> {
+    return downloadFiles(list, dir, (path, why) =>
+      this.log(`experiment ${short(id)}: couldn't download ${path}: ${why}`)
+    )
   }
 
   // ------------------------------------------------------------ the var-op
@@ -1433,6 +1400,52 @@ export function runFacts(path: string, staged: boolean) {
   } catch {
     return null
   }
+}
+
+export interface SiteFile {
+  path: string
+  sizeBytes: number | null
+  url: string | null
+}
+
+/**
+ * A job's files, from its site's file server through the links the platform signs, into dir: what
+ * it downloaded, by path. A file too large, or past the total, is left on the site and listed as
+ * such; so is every file of a site that serves none.
+ */
+export async function downloadFiles(
+  list: SiteFile[],
+  dir: string,
+  failed: (path: string, why: string) => void
+): Promise<string[]> {
+  const got: string[] = []
+  let total = 0
+  for (const f of list) {
+    const path = normalize(f.path)
+    if (path.startsWith("..") || path.startsWith("/")) continue
+    const size = f.sizeBytes ?? 0
+    if (size > SITE_FILE_MAX || total + size > SITE_FILES_MAX) {
+      got.push(`${path} (${Math.round(size / 1024)} KB: left on the site, too large)`)
+      continue
+    }
+    if (!f.url) {
+      // a site with no file server: its files stay where they are
+      got.push(`${path} (left on the site, which serves no files)`)
+      continue
+    }
+    try {
+      const res = await fetch(f.url)
+      if (!res.ok) throw new Error(`the site answered ${res.status}`)
+      const body = Buffer.from(await res.arrayBuffer())
+      mkdirSync(dirname(join(dir, path)), { recursive: true })
+      writeFileSync(join(dir, path), body)
+      total += body.length
+      got.push(path)
+    } catch (e) {
+      failed(path, (e as Error).message)
+    }
+  }
+  return got
 }
 
 function copyFiles(from: string, to: string): string[] {
