@@ -28,9 +28,9 @@ my_rig/
     └── long/params.json     one that runs until it's stopped
 ```
 
-- **One repository for an org's drivers works well:** a folder per driver, each installed, released and updated by itself.
+- **How your repositories are laid out is yours.** One repository for all of an org's drivers, a driver beside each system's code, two versions of a driver in two folders: all work. A site asks only that the folder it's pointed at is a driver (it holds a `driver.toml`), at a commit.
 - **Where the folder goes:** in the git repository you're in, as a folder of it, which is right when that's the system's own repository. Outside a repository, it's `~/onyx-drivers/my_rig`, a repository made for it. A driver belongs with the hardware's code, not with a research project's: `driver new` refuses a repository a research run changes.
-- **Its name is its own.** `my_rig` is the `name` in its `driver.toml`: what `update`, `use` and `list` call it, on every site. One repository can hold many drivers, a folder each, and no two of them may share a name; nor may two drivers on one site.
+- **Its name** is the `name` in its `driver.toml`: what `update`, `use` and `list` call it on a site. On one site a name is one driver's; a second driver with the same name is given another there (`install --as <name>`).
 - **`--type`** is the unit type experiments name: an asset type in your org's registry ([SETUP.md](SETUP.md), step 1).
 - **Without `--run`** the driver runs a made-up job (it waits, and leaves one file), so everything below works before anything real is connected.
 
@@ -56,16 +56,22 @@ onyx site driver install
 ```
 
 - **A site runs a driver only as it's committed.** `install` shows what the driver is and asks. What the folder has that isn't committed is said, and not taken.
-- **From another machine,** push it and name the repository on the site:
+- **In general, a driver is three things: a repository, a folder in it, and a commit.**
+
+  ```bash
+  onyx site driver install <repository> [--path <folder> | --name <driver>] [--at <ref>]
+  ```
+
+  The repository is its URL (`git@github.com:acme/rig.git`) or a folder on this machine. `--path` is the driver's folder in it; `--name` finds it by the name in its `driver.toml` instead; a repository with one driver needs neither. In a driver's own folder, `onyx site driver install` alone means that driver. A private repository needs a read-only key the site can use ([SETUP.md](SETUP.md), "Giving the site read access").
 
   ```bash
   onyx site driver install git@github.com:acme/rig.git --path my_rig
   ```
 
   `--path` is the driver's folder in the repository. A private repository needs a read-only key the site can use ([SETUP.md](SETUP.md), "Giving the site read access").
-- **The site follows the repository's main branch from then on,** whichever branch your checkout is on (`--branch` names another). `--at` pins it to one release or one commit of that branch instead.
-- **Or it follows the driver's releases:** `onyx site driver install --releases`. A release is a tag on the main branch that the driver's author makes: `git tag my_rig/v0.2.0`, then `git push --tags` (plain `v0.2.0` in a repository of one driver). The site then takes the newest release, and no commit in between. The tag's version has to be the `version` in `driver.toml` at that commit. This is the one for a shared site.
-- **A site takes nothing else by default:** a commit that's on no such branch and isn't a release is refused, unless you say it's meant (`--any-commit`).
+- **`--at` is what the site runs, named however your repository names it.** A commit or a tag: the driver stays exactly there until a person moves it. A branch: the site follows it, and `update` takes its newest commit. Left out, it's the repository's main branch, whichever branch a checkout is on.
+- **Releases are yours to define.** Tag them as you like and install or update to the tag (`--at v0.2.0`, `update my_rig --to v0.3.0`). On a shared site, pinning to a tag or a commit means nothing changes there until someone says which one.
+- **A folder that isn't a driver is refused,** and the site says which drivers the repository has at that commit.
 - **Installing is a person's.** It asks at a terminal, and `--yes` is theirs to type: an agent never installs or updates a driver.
 - **The driver's units appear in onyx-app** as soon as the running site takes it, which is within seconds. No site file edit and no restart.
 
@@ -77,7 +83,7 @@ git commit -am "hold the gripper closed while it moves"
 onyx site driver update            # on the site; from another machine, push first
 ```
 
-- **`update` takes the newest of what the site follows:** the driver's newest release, or its branch's newest commit (`--to`: an older release, or another commit of the branch). Without a name it updates every installed driver. It doesn't ask: the driver was approved when it was installed.
+- **`update` takes the newest commit of the branch the driver follows.** `--to <ref>` moves it instead, to a commit or a tag (it stays there) or to a branch (followed from then on). A pinned driver moves only with `--to`. Without a name, `update` is the driver of the folder you're in, else every installed driver. It doesn't ask: the driver was approved when it was installed.
 - **The running site does the switch.** It ends the old instance, starts the new one and asks its health, so only one driver is on the system at a time. A unit that's running a job switches when the job ends.
 - **A commit that doesn't start, or isn't healthy, is taken back.** The site goes back to the last commit it saw healthy, and `update` says why.
 - **To go back by hand:** `onyx site driver use my_rig <commit>`, any commit the site ran before.

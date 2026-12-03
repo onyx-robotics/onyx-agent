@@ -89,14 +89,14 @@ A driver runs on onyx-site's Python. A library it imports is installed there (`u
 | `onyx site driver try long --stop-after 5` | the same, then `stop()` five seconds in | anyone's |
 | `onyx site driver try [job] --keep <folder>` | keeps the job's `in/` and `out/` there | anyone's |
 | `onyx site driver list` | what's installed: each driver's version, commit, repository, and a commit that was taken back | anyone's |
-| `onyx site driver install [url] [--path <folder>] [--releases] [--branch <b>] [--at <release or commit>]` | the site runs the driver as it's committed, and follows the repository's main branch; with `--releases`, only the driver's releases (tags `<name>/v<version>` on that branch, or `v<version>` in a repository of one driver). Shows what it is and asks | **a person's** |
-| `onyx site driver update [name] [--to <release or commit>]` | the site takes the newest of what it follows (the newest release, or the branch's newest commit), checks it's healthy, and goes back if it isn't. `name` is the driver's `name` in `driver.toml`; without one, the driver of the folder you're in, else every installed driver | **a person's** |
+| `onyx site driver install [repository] [--path <folder> \| --name <driver>] [--at <ref>] [--as <name>]` | the site runs the driver as it's committed. The repository is a URL or a folder (default: the folder you're in); `--path` is the driver's folder in it, or `--name` its name; `--at` is a commit or tag (it stays there) or a branch (followed), by default the repository's main branch; `--as` is its name on this site, when that name is taken. Shows what it is and asks | **a person's** |
+| `onyx site driver update [name] [--to <ref>]` | the site takes the newest commit of the branch the driver follows, or `--to`: a commit or tag (it stays there) or a branch (followed from then on). It checks the new one is healthy, and goes back if it isn't. `name` is the driver's name on the site; without one, the driver of the folder you're in, else every installed driver | **a person's** |
 | `onyx site driver use <name> <commit>` | back to a commit the site ran before | **a person's** |
 | `onyx site driver remove <name>` | takes the driver and its units off the site | **a person's** |
 | `onyx site repo add <url> [--key <file>]` | the site runs jobs from this repository (and can read it, with the key) | **a person's** |
 
 `health` and `try` take `--package <folder>` to work on a driver from elsewhere, and `--instance <id>` to pick one of its units.
 
-A site takes a release or a commit of the branch it follows, and nothing else unless told (`--any-commit`). A driver's name is its own: no two drivers in a repository, or on a site, share one.
+A site asks nothing of a repository's layout, branches or tags: only that the folder it's given holds a driver (`driver.toml`) at that commit. On a site a name is one driver's.
 
 A request `check()` refuses shows in `try` as a failed job with the fault's code and message, before anything starts: that's how to test refusals.

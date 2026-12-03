@@ -437,16 +437,20 @@ repository on the site instead:
 onyx site driver install git@github.com:you/motor-rig.git --path motor_rig
 ```
 
+(`--path` is the driver's folder in the repository; `--at` a commit, tag or branch other than
+its main one.)
+
 **After a change:** commit it (and push it, where the site is another machine), then
 
 ```bash
 onyx site driver update
 ```
 
-The site takes the newest commit of the repository's main branch. On a shared site, have it
-follow releases instead (`onyx site driver install --releases`): it then takes only what the
-driver's author tagged on that branch (`git tag motor_rig/v0.2.0`), nothing in between. Either
-way it ends the old driver, starts the
+The site takes the newest commit of the branch it follows (the repository's main one, unless
+`install --at <branch>` named another). To have a site stay on exactly one version, as a shared
+site often should, install a commit or a tag (`onyx site driver install --at v0.2.0`) and move it
+by hand (`onyx site driver update motor_rig --to v0.3.0`). How the repository is laid out,
+branched and tagged is yours. Either way the site ends the old driver, starts the
 new one and asks its health; a commit that doesn't start or isn't healthy is taken back, and
 `update` says why. A unit running a job switches when the job ends.
 

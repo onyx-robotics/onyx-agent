@@ -21,7 +21,7 @@ Three things are the user's, never yours:
 
 1. **Look**: how the system is run by hand today, and what it can do (step 1).
 2. **Pick the first driver, and say so**: what a job will be, in a sentence (step 2).
-3. **Scaffold it around the command that already works** (step 3).
+3. **Ask where it should live, and create it there** around the command that already works (step 3).
 4. **Try it from its folder, a piece at a time**, stopping included (step 4).
 5. **Write its guide** (step 5).
 6. **Hand it to the user to commit and install** (step 6).
@@ -67,17 +67,30 @@ Send the user one message, and carry on unless they object:
 - **What stopping does** on this system, in order.
 - **What of theirs it touches**: only what you must ask.
 
-## 3. Scaffold it
+## 3. Create it
 
-In the system's own repository, where its code is:
+**First ask the user where the driver should live.** It's their repository and their layout, so this one is always asked, never assumed. Say what you found and offer what fits:
+
+- **With the system's own code**: a folder of the repository that holds the system's software. Good when one team owns both.
+- **In a repository the org keeps for its drivers**: a folder each. Ask for it, or look for one (`onyx site driver list` shows where installed drivers came from).
+- **In a repository of its own**: `~/onyx-drivers/<name>`, made for it. Good when there's nowhere else yet.
+
+Ask in the same message for the folder inside the repository if they care (`drivers/<name>`, `onyx/<name>`), and how they version it: which branch a site should follow, or whether they pin sites to tags or commits. Don't impose any of it.
+
+Then create it there:
 
 ```bash
-onyx site driver new <name> --type <namespace>.<what it is> --run "<the command that works by hand>"
+onyx site driver new <name> --type <namespace>.<what it is> --run "<the command that works by hand>" [--dir <the folder it goes in>]
 ```
 
-It writes `<name>/`: `driver.toml`, `driver.py` (the class, about twenty lines around the command), `guide.md` and two sample jobs. It runs as written.
+- **`<name>`**: lowercase letters, digits and `_`. It becomes `name` in `driver.toml`, which is what a site calls the driver.
+- **`--type`**: the unit type experiments ask for, an asset type in the org's registry (`onyx registry show types`): reuse one that fits.
+- **`--run`**: the command that runs an experiment by hand today, from step 1. Left out, the driver runs a made-up job, which is fine for a first try before anything real is connected.
+- **`--dir`**: the folder the driver's folder is made in. Left out, it's the folder you're in when that's in a git repository, else `~/onyx-drivers`.
 
-- **Where it goes**: a folder of the repository you're in. Outside one, `~/onyx-drivers/<name>`, a repository made for it. Several drivers can share a repository, a folder each, and no two may share a name: `driver new` refuses a name the repository already has.
+It writes `<name>/`: `driver.toml`, `driver.py` (the class, about twenty lines around the command), `guide.md` and two sample jobs. It runs as written. What makes a folder a driver is its `driver.toml`: a site checks for it on every install and update.
+
+- **A repository can hold any number of drivers,** in any folders, versions of one driver side by side included. Nothing about its layout, branches or tags is Onyx's to say.
 - **Never in a repository a research run changes**: its agents would be able to change it. `driver new` refuses one.
 - **There is one form of driver**: this class. A system whose SDK isn't in Python is called from it, as a command.
 
@@ -124,7 +137,8 @@ onyx site driver install
 ```
 
 - **`install` shows what the driver is and asks.** The running site starts it within seconds; its units appear in onyx-app.
-- **What the site follows**: the repository's main branch, so the commit has to be there (merged, not only on a working branch). A shared site should follow releases instead (`onyx site driver install --releases`): the user then releases a version by tagging it on the main branch, `git tag <name>/v<version>` and `git push --tags`, with the same `version` in `driver.toml`. Tagging is the user's, like committing.
+- **What the site runs is the user's choice**, from how they said they version it. By default the site follows the repository's main branch, so the commit has to be there (merged, not only on a working branch). `--at <branch>` follows another. `--at <commit or tag>` pins the site to exactly that, which suits a shared site: it then moves only with `onyx site driver update <name> --to <commit or tag>`. Tagging is the user's, like committing.
+- **The general form**, from anywhere: `onyx site driver install <repository's URL or folder> --path <the driver's folder> [--at <commit, tag or branch>]`. A folder that isn't a driver is refused, with the drivers the repository has.
 - **Where the site is another machine**: they push, and on the site run `onyx site driver install <repository's URL> --path <name>`. A private repository needs a read-only key there first (`onyx site repo add <url> --key <file>`).
 - **Check it afterwards**: `onyx site driver list` shows it, with its commit; `onyx site status` shows its units.
 
@@ -133,7 +147,7 @@ onyx site driver install
 The same loop, and the same two steps at the end:
 
 1. Edit, and `onyx site driver try` from its folder until it's right. Try a stop again if `run()` gained a step that starts something.
-2. The user commits (and pushes; and tags a release, where the site follows releases), then runs `onyx site driver update` on the site.
+2. The user commits (and pushes), then on the site runs `onyx site driver update`, or `onyx site driver update <name> --to <commit or tag>` where the site is pinned.
 
 - **The site does the switch itself**: it ends the old driver, starts the new one and asks its health. A unit running a job switches when the job ends.
 - **A commit that doesn't start or isn't healthy is taken back**, and `update` says why. Read the reason, fix it, `try`, and hand it back for another commit.
