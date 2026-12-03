@@ -9,6 +9,24 @@ A run needs, in the repository: `onyx/research.json`, a driver and a guide for e
 
 Work in this order. Don't write files before step 2's answers, and don't start a run: that's the user's call (step 8).
 
+## The tools you have
+
+Each proves one layer. Use the cheapest one that answers your question, and go up only when it passes.
+
+| To check | Run | What you get back |
+| --- | --- | --- |
+| A driver, from its folder | `onyx site driver health`, `onyx site driver try [short\|long] --keep <dir>` (the `onyx-driver` skill) | health in seconds; one job's log, outcome and record, with nothing queued |
+| An endpoint's `run` command here | the command itself, in a clean checkout, with `ONYX_OUT=<dir>` | its log and what it left |
+| One real experiment, through the queue and the site | `onyx research sample <config> --endpoint <type>` | the run's outcome and log, and its record downloaded to a folder: what a scorer is written against |
+| A scorer, quickly | `ONYX_RECORD=<the sample's folder> <the scorer command>` | its `METRICS` line, in seconds |
+| A scorer, as a run will use it | `onyx research score <config> --endpoint <type>` | a real scoring job on the site, from what's pushed: its log, and which metrics were declared, undeclared or missing |
+| Old records against a new scorer | `onyx research rescore <config>` | the records scored again |
+| Any one job on a site | `onyx run --on <type> --prop ... --wait`, then `onyx jobs get <id>` and `onyx get <id>` | how it ended (outcome, failure, reason), and its record's props (`driver_version`: the driver's commit); its files are on the site, in `<state>/files/<job>/<attempt>/` |
+| A site | `onyx site status`, `onyx site driver list`, `onyx site repo list` | its units and their state, its drivers and their commits, the repositories it runs jobs from |
+| The names | `onyx research vocabulary <config>`, `onyx registry show` | what the org has, and what the run would add |
+
+Installing or updating a driver, adding a repository to a site, and starting a run are the user's: give them the command.
+
 ## 1. Check what's there
 
 - `onyx whoami`: signed in, and to the right org. Exit 4: the user runs `onyx login` themselves (in Claude Code, `! onyx login`). Never handle a token.
@@ -89,7 +107,7 @@ Nothing goes to the run unchecked:
 2. Each driver stops an experiment at its `time_limit_s` (in the job's params, `$ONYX_PARAMS` for `local_program`): the site-runner only passes it on.
 3. Each endpoint's `run` of this machine, in a clean checkout of `HEAD` (`git worktree add /tmp/check HEAD`): runs and leaves its files; and the scorer of each endpoint that has one, pushed, on the site on a sample record (`onyx research score`): it reports every metric's key. An endpoint left without a scorer: the user said so.
 4. Each site's read access, as it will fetch: with `GIT_SSH_COMMAND="ssh -i <its key> -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"`, `git ls-remote <remote> main` answers, and a push with that key is refused.
-5. Each site endpoint: one job by hand on a pushed commit (`onyx run -f -` with `on`, and `props.git` = `{url, commit, ref}`), ended `succeeded`, with its files (`onyx jobs get <id>`; a run reports no metrics).
+5. Each site endpoint: one job by hand on a pushed commit (`onyx run -f -` with `on`, and `props.git` = `{url, commit, ref}`), ended `succeeded` (`onyx jobs get <id>`), with its files on the site (`<state>/files/<job>/1/`; a run reports no metrics).
 6. Commit and push `baseBranch` to `remote`.
 
 ## 8. Hand over

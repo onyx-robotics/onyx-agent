@@ -25,8 +25,31 @@ Three things are the user's, never yours:
 4. **Try it from its folder, a piece at a time**, stopping included (step 4).
 5. **Write its guide** (step 5).
 6. **Hand it to the user to commit and install** (step 6).
+7. **Run a real job through the site and read it back** (step 7).
 
 Don't stop to ask what you can decide. Ask only what you can't find out by looking, and what could disturb something of the user's.
+
+## The tools you have
+
+Everything below is a command you can run, except the three marked as the user's. Use them in this order: each one proves a layer before the next is built on it.
+
+| To | Run | What you get back |
+| --- | --- | --- |
+| **Write a driver** | `onyx site driver new <name> --type <type> --run "<command>"` | a folder that runs as written: `driver.py`, `driver.toml`, `guide.md`, `jobs/short`, `jobs/long`. Edit these, don't start from an empty file |
+| **Test it loads and reaches the system** | `onyx site driver health` (in its folder) | `healthy`, `busy: <why>` or the failure, in seconds, with no job |
+| **Dry-run a job** | `onyx site driver try [short\|long\|<job folder>] --keep <dir>` | the job's log live, its outcome, and in `<dir>`: `in/` (what the driver was given) and `out/` (the record it left). No site, no commit, nothing queued |
+| **Test stopping** | `onyx site driver try long --stop-after 5` | whether `stop()` ended the job and `run()` returned; then look at the system itself |
+| **Test a refusal** | `onyx site driver try <a job folder with a bad params.json>` | the `JobFault` from `check()`, before anything starts |
+| **Put it on the site** | the user commits, then runs `onyx site driver install` (**theirs**) | `onyx site driver list` shows it with its commit; `onyx site status` shows its units |
+| **Run a full job through the queue** | `onyx run --on <type> --name "<what>" [--prop k=v]... --wait` | its id; exit 0 if it succeeded, 9 if not |
+| **Read a job's result back** | `onyx jobs get <id>`, then `onyx get <id>` once it has ended | how it ended (`outcome`, `failure`, `reason`); then its record in Onyx: its props, with `driver_version` (which commit of the driver ran it), and its metrics if it has any |
+| **Read a job's record** | on the site's machine: `<state>/files/<job>/<attempt>/` (`<state>` is `~/.local/state/onyx-site`, unless the site file's `[site] state_dir` names another) | every file `run()` left, and `_onyx/run.json` (how it went) and `_onyx/driver.log` (its log) |
+| **Get a record for a scorer** | `onyx research sample <config> --endpoint <type>` | one real run of the endpoint through the queue and the site, and its record downloaded to a folder here |
+| **Test scoring** | `ONYX_RECORD=<that folder> <the scorer command>`, then `onyx research score <config> --endpoint <type>` | the scorer's `METRICS` line: first run by you in seconds, then as a real scoring job on the site from what's pushed |
+| **Change it on the site** | the user commits, then runs `onyx site driver update` (**theirs**) | the site switches, or goes back and says why |
+| **Let a site run a repository's jobs** | the user runs `onyx site repo add <url>` (**theirs**) | `onyx site repo list` |
+
+A driver never scores: scoring is a program of the research project's that reads the record (the `onyx-research-setup` skill, "Writing and testing a scorer"). What the driver owes it is a complete record and a guide that says what's in it.
 
 ## Keep it short for the user
 
@@ -141,6 +164,23 @@ onyx site driver install
 - **The general form**, from anywhere: `onyx site driver install <repository's URL or folder> --path <the driver's folder> [--at <commit, tag or branch>]`. A folder that isn't a driver is refused, with the drivers the repository has.
 - **Where the site is another machine**: they push, and on the site run `onyx site driver install <repository's URL> --path <name>`. A private repository needs a read-only key there first (`onyx site repo add <url> --key <file>`).
 - **Check it afterwards**: `onyx site driver list` shows it, with its commit; `onyx site status` shows its units.
+
+## 7. Prove it through the site
+
+`try` proved the driver. This proves the rest: the queue, the site fetching the job's commit, the driver as installed, and the record coming back. Do it once the user has installed the driver.
+
+1. **Check it's there:** `onyx site driver list` (the commit you expect) and `onyx site status` (its units, free).
+2. **Run one job, the way anyone would send it:**
+
+   ```bash
+   onyx run --on <the unit type> --name "driver check" --prop <a param>=<value> --wait
+   ```
+
+   A job that brings code names its commit: `--prop git='{"url":"<remote>","commit":"<sha>"}'` (or `onyx run -f -` with the job as JSON). The repository has to be one the site runs jobs from (`onyx site repo list`); if it isn't, the job comes back refused with the command the user runs.
+3. **Read it back:** `onyx jobs get <id>`: `outcome` is `succeeded`. `onyx get <id>`: its props' `driver_version` names the commit you installed. Then open the record itself on the site's machine, `<state>/files/<job>/1/`, and check it against `guide.md`: every file the guide promises, with the columns and units it says. Read `_onyx/driver.log` for anything the driver complained about.
+4. **Run one that should fail**, and one you cancel (`onyx jobs cancel <id>`) partway: the first ends `failed` with your fault's code and message; the second ends `cancelled`, and nothing it started is still running on the system.
+5. **On a personal site** (the user's own machine, made with their sign-in) `onyx run` jobs aren't taken: it runs only its member's research runs' jobs. Use `onyx research sample <config> --endpoint <type>` there instead: it sends one real job the same way and downloads the record.
+6. **If a research project will score this system's runs,** stop here and tell the user the record is ready to write a scorer against. That's the `onyx-research-setup` skill: `onyx research sample` for a record, the scorer run on it by hand, then `onyx research score` through the site.
 
 ## Changing a driver
 
