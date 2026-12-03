@@ -144,14 +144,43 @@ const PASSED_ENV = new RegExp(
   ].join("|")})$`
 )
 
-/** An agent's environment: what passes of `from`, then the run's own (`own`, which wins). */
+/** git config entries an agent's git may get from the environment: URL rewrites, never a value that could be a secret */
+const PASSED_GIT_CONFIG = /^url\..+\.(pushinsteadof|insteadof)$/i
+
+/**
+ * The URL rewrites of git config set in the environment (GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n>,
+ * GIT_CONFIG_VALUE_<n>), renumbered: how a user points one run's pushes at another transport (an
+ * SSH remote over HTTPS, say) without touching their git config. Other entries stay out: a value
+ * can be a token (http.extraHeader), and an agent's shell can print its environment.
+ */
+function gitConfigEnv(from: Record<string, string | undefined>): Record<string, string> {
+  const n = Number(from.GIT_CONFIG_COUNT ?? 0)
+  const kept: [string, string][] = []
+  for (let i = 0; Number.isInteger(n) && i < n; i++) {
+    const k = from[`GIT_CONFIG_KEY_${i}`]
+    const v = from[`GIT_CONFIG_VALUE_${i}`]
+    if (k !== undefined && v !== undefined && PASSED_GIT_CONFIG.test(k)) kept.push([k, v])
+  }
+  if (!kept.length) return {}
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(kept.length) }
+  kept.forEach(([k, v], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = k
+    env[`GIT_CONFIG_VALUE_${i}`] = v
+  })
+  return env
+}
+
+/**
+ * An agent's environment: what passes of `from` (with its git config's URL rewrites), then the
+ * run's own (`own`, which wins).
+ */
 export function agentEnvironment(
   own: Record<string, string>,
   from: Record<string, string | undefined> = process.env
 ): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [k, v] of Object.entries(from)) if (v !== undefined && PASSED_ENV.test(k)) env[k] = v
-  return { ...env, ...own }
+  return { ...env, ...gitConfigEnv(from), ...own }
 }
 
 /** after an agent exits, how long its output is read for (a command it started may hold it open) */

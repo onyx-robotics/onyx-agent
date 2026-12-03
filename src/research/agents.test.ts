@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { NO_TOOLS, readOnlyTools, runAgent, workerTools } from "./agents"
+import { NO_TOOLS, agentEnvironment, readOnlyTools, runAgent, workerTools } from "./agents"
 
 /** A `claude` first on PATH that runs `body` (sh), and the run options to use it. */
 function fakeClaude(body: string) {
@@ -189,4 +189,29 @@ test("a turn started after a stop doesn't run", async () => {
   halt.abort()
   const r = await runAgent({ ...run, signal: halt.signal })
   expect(r.aborted).toBe(true)
+})
+
+test("an agent's git gets the environment's URL rewrites, and no other git config", () => {
+  const env = agentEnvironment(
+    {},
+    {
+      PATH: "/bin",
+      GIT_CONFIG_COUNT: "3",
+      GIT_CONFIG_KEY_0: "http.extraHeader",
+      GIT_CONFIG_VALUE_0: "Authorization: Bearer secret",
+      GIT_CONFIG_KEY_1: "url.https://github.com/.insteadOf",
+      GIT_CONFIG_VALUE_1: "git@github.com:",
+      GIT_CONFIG_KEY_2: "user.name",
+      GIT_CONFIG_VALUE_2: "someone",
+    }
+  )
+  expect(env).toEqual({
+    PATH: "/bin",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "url.https://github.com/.insteadOf",
+    GIT_CONFIG_VALUE_0: "git@github.com:",
+  })
+  expect(JSON.stringify(env)).not.toContain("secret")
+  // none set: nothing of git's
+  expect(agentEnvironment({}, { PATH: "/bin" })).toEqual({ PATH: "/bin" })
 })
