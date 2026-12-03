@@ -28,7 +28,9 @@ my_rig/
     └── long/params.json     one that runs until it's stopped
 ```
 
+- **One repository for an org's drivers works well:** a folder per driver, each installed, released and updated by itself.
 - **Where the folder goes:** in the git repository you're in, as a folder of it, which is right when that's the system's own repository. Outside a repository, it's `~/onyx-drivers/my_rig`, a repository made for it. A driver belongs with the hardware's code, not with a research project's: `driver new` refuses a repository a research run changes.
+- **Its name is its own.** `my_rig` is the `name` in its `driver.toml`: what `update`, `use` and `list` call it, on every site. One repository can hold many drivers, a folder each, and no two of them may share a name; nor may two drivers on one site.
 - **`--type`** is the unit type experiments name: an asset type in your org's registry ([SETUP.md](SETUP.md), step 1).
 - **Without `--run`** the driver runs a made-up job (it waits, and leaves one file), so everything below works before anything real is connected.
 
@@ -61,7 +63,9 @@ onyx site driver install
   ```
 
   `--path` is the driver's folder in the repository. A private repository needs a read-only key the site can use ([SETUP.md](SETUP.md), "Giving the site read access").
-- **The site follows a branch from then on:** the repository's default one, or `--branch`; for a folder, the branch it's on. `--at <commit or tag>` pins it to one instead.
+- **The site follows the repository's main branch from then on,** whichever branch your checkout is on (`--branch` names another). `--at` pins it to one release or one commit of that branch instead.
+- **Or it follows the driver's releases:** `onyx site driver install --releases`. A release is a tag on the main branch that the driver's author makes: `git tag my_rig/v0.2.0`, then `git push --tags` (plain `v0.2.0` in a repository of one driver). The site then takes the newest release, and no commit in between. The tag's version has to be the `version` in `driver.toml` at that commit. This is the one for a shared site.
+- **A site takes nothing else by default:** a commit that's on no such branch and isn't a release is refused, unless you say it's meant (`--any-commit`).
 - **Installing is a person's.** It asks at a terminal, and `--yes` is theirs to type: an agent never installs or updates a driver.
 - **The driver's units appear in onyx-app** as soon as the running site takes it, which is within seconds. No site file edit and no restart.
 
@@ -73,11 +77,12 @@ git commit -am "hold the gripper closed while it moves"
 onyx site driver update            # on the site; from another machine, push first
 ```
 
-- **`update` takes the newest commit of the branch the site follows** (`--to`: another commit or a tag). Without a name it updates every installed driver. It doesn't ask: the driver was approved when it was installed.
+- **`update` takes the newest of what the site follows:** the driver's newest release, or its branch's newest commit (`--to`: an older release, or another commit of the branch). Without a name it updates every installed driver. It doesn't ask: the driver was approved when it was installed.
 - **The running site does the switch.** It ends the old instance, starts the new one and asks its health, so only one driver is on the system at a time. A unit that's running a job switches when the job ends.
 - **A commit that doesn't start, or isn't healthy, is taken back.** The site goes back to the last commit it saw healthy, and `update` says why.
 - **To go back by hand:** `onyx site driver use my_rig <commit>`, any commit the site ran before.
-- **`onyx site driver list`** shows what's installed: each driver's version, commit, repository, who installed it, and a commit that was tried and taken back.
+- **To take a driver off a site:** `onyx site driver remove my_rig`. Its units go with it.
+- **`onyx site driver list`** shows what's installed: each driver's version, commit, repository, what it follows, who installed it, and a commit that was tried and taken back.
 - **Every result says which driver ran it:** its name, version and commit, in the job's `driver_version` and in the record (`_onyx/run.json`).
 
 ## The driver's world

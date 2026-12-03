@@ -77,7 +77,7 @@ onyx site driver new <name> --type <namespace>.<what it is> --run "<the command 
 
 It writes `<name>/`: `driver.toml`, `driver.py` (the class, about twenty lines around the command), `guide.md` and two sample jobs. It runs as written.
 
-- **Where it goes**: a folder of the repository you're in. Outside one, `~/onyx-drivers/<name>`, a repository made for it. Several drivers can share a repository, a folder each.
+- **Where it goes**: a folder of the repository you're in. Outside one, `~/onyx-drivers/<name>`, a repository made for it. Several drivers can share a repository, a folder each, and no two may share a name: `driver new` refuses a name the repository already has.
 - **Never in a repository a research run changes**: its agents would be able to change it. `driver new` refuses one.
 - **There is one form of driver**: this class. A system whose SDK isn't in Python is called from it, as a command.
 
@@ -124,6 +124,7 @@ onyx site driver install
 ```
 
 - **`install` shows what the driver is and asks.** The running site starts it within seconds; its units appear in onyx-app.
+- **What the site follows**: the repository's main branch, so the commit has to be there (merged, not only on a working branch). A shared site should follow releases instead (`onyx site driver install --releases`): the user then releases a version by tagging it on the main branch, `git tag <name>/v<version>` and `git push --tags`, with the same `version` in `driver.toml`. Tagging is the user's, like committing.
 - **Where the site is another machine**: they push, and on the site run `onyx site driver install <repository's URL> --path <name>`. A private repository needs a read-only key there first (`onyx site repo add <url> --key <file>`).
 - **Check it afterwards**: `onyx site driver list` shows it, with its commit; `onyx site status` shows its units.
 
@@ -132,7 +133,7 @@ onyx site driver install
 The same loop, and the same two steps at the end:
 
 1. Edit, and `onyx site driver try` from its folder until it's right. Try a stop again if `run()` gained a step that starts something.
-2. The user commits (and pushes), then runs `onyx site driver update` on the site.
+2. The user commits (and pushes; and tags a release, where the site follows releases), then runs `onyx site driver update` on the site.
 
 - **The site does the switch itself**: it ends the old driver, starts the new one and asks its health. A unit running a job switches when the job ends.
 - **A commit that doesn't start or isn't healthy is taken back**, and `update` says why. Read the reason, fix it, `try`, and hand it back for another commit.

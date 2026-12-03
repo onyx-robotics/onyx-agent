@@ -443,7 +443,10 @@ onyx site driver install git@github.com:you/motor-rig.git --path motor_rig
 onyx site driver update
 ```
 
-The site takes the newest commit of the branch it follows. It ends the old driver, starts the
+The site takes the newest commit of the repository's main branch. On a shared site, have it
+follow releases instead (`onyx site driver install --releases`): it then takes only what the
+driver's author tagged on that branch (`git tag motor_rig/v0.2.0`), nothing in between. Either
+way it ends the old driver, starts the
 new one and asks its health; a commit that doesn't start or isn't healthy is taken back, and
 `update` says why. A unit running a job switches when the job ends.
 
@@ -466,6 +469,7 @@ ran it (its version and commit) and, under its files, what your driver left.
 | See which drivers it runs, and at which commit | `onyx site driver list` |
 | Take a driver's newest commit | `onyx site driver update` |
 | Go back to a commit of a driver it ran before | `onyx site driver use <name> <commit>` |
+| Take a driver and its units off the site | `onyx site driver remove <name>` |
 | Run experiments from another repository | `onyx site repo add <url>` |
 | See what it's doing | `onyx site status`, and the service's log (`journalctl --user -u onyx-site`, or the log file on macOS) |
 | Replace its key now | `onyx site rotate` (the old key works ten more minutes) |
