@@ -70,10 +70,15 @@ async function filesOf(onyx: OnyxClient, id: string): Promise<Listed> {
 /** A job's files into dir: copied when its site's folder is on this disk, downloaded when not. */
 async function fetchInto(listed: Listed, dir: string): Promise<string[]> {
   mkdirSync(dir, { recursive: true })
-  if (listed.dir !== null && existsSync(listed.dir)) {
-    cpSync(listed.dir, dir, { recursive: true })
-    return filesIn(dir)
-  }
+  if (listed.dir !== null && existsSync(listed.dir))
+    try {
+      cpSync(listed.dir, dir, { recursive: true })
+      return filesIn(dir)
+    } catch {
+      // there, but not this user's to read (a site run by another user): download it instead
+      rmSync(dir, { recursive: true, force: true })
+      mkdirSync(dir, { recursive: true })
+    }
   return downloadFiles(listed.files, dir, (path, why) =>
     console.error(`couldn't download ${path}: ${why}`)
   )
