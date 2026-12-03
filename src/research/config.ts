@@ -38,8 +38,8 @@ const endpoint = z.object({
    */
   scorer: z.string().default(""),
   /**
-   * no longer a campaign's to set: a gate belongs to whoever runs the systems, is declared with
-   * their drivers on the site, and is applied by the app to every job (docs/jobs.md, "Gates")
+   * no longer a campaign's to set: a gate is the org's, set by an admin on a kind of unit, and
+   * applied by the app to every job (docs/jobs.md, "Gates")
    */
   gate: z.unknown().optional(),
   /**
@@ -102,7 +102,7 @@ export const researchConfig = z.object({
     )
     .refine(
       (eps) => eps.every((e) => e.gate === undefined),
-      "an endpoint's gate isn't set in the campaign's config: it's declared with the drivers, in the site file ([gates]), and the app applies it to every job"
+      "an endpoint's gate isn't set in the campaign's config: an admin sets it on the kind of unit (onyx units gate), and the app applies it to every job"
     ),
   /**
    * the coding agent the run's agents are sessions of, signed in on this machine: one of

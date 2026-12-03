@@ -44,7 +44,7 @@ function guide(c: LoadedConfig, path: string): string {
 export function gateText(gates: UnitGate[], type: string): string {
   const g = gates.find((x) => x.type === type)
   return g
-    ? ` **Gated:** every experiment sent here first runs on \`${g.on}\` and has to pass its gate${g.description ? ` (${g.description})` : ""}. One that doesn't pass is never run here: it comes back failed, with the gate's result and the \`${g.on}\` run's files. The gate is the system's owner's, and can't be skipped or changed from this run.`
+    ? ` **Gated:** every experiment sent here first runs on \`${g.on}\`${g.description ? ` (${g.description})` : ""}. One whose \`${g.on}\` run fails, for example because it was stopped at a limit, is never run here: it comes back failed, saying why, with the \`${g.on}\` run's files. The gate is set by the org's admins, and can't be skipped or changed from this run.`
     : ""
 }
 

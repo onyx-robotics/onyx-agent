@@ -227,16 +227,46 @@ ${EXIT.jobFailed} otherwise.`,
 }
 
 const unitsCommand: Command = {
-  summary: "what jobs run on: list units, take them out of service, put them back",
+  summary: "what jobs run on: list units, take them out of service, put them back, gate a kind",
   usage: `onyx units [ls]
 onyx units hold <unit>... [--reason <text>]
 onyx units resume <unit>...
+onyx units gates
+onyx units gate <type> --on <type> [--description <text>]
+onyx units gate <type> --off
 
-A held unit is offered no work until it's resumed. Admins only.`,
+A held unit is offered no work until it's resumed. Admins only.
+
+A gate is on a kind of unit: every job for <type> first runs on the --on kind (a robot's
+simulator), and goes no further if that run fails. What fails it is that kind's driver, or
+what's under it, stopping a job at the first limit of its system that's exceeded. Setting and
+lifting one (--off) is an admin's, at any time; jobs already in line keep the gate they were
+submitted behind.`,
   async run(c) {
-    const { values, positionals } = flags(c.argv, { reason: { type: "string" } })
+    const { values, positionals } = flags(c.argv, {
+      reason: { type: "string" },
+      on: { type: "string" },
+      off: { type: "boolean" },
+      description: { type: "string" },
+    })
     const [sub = "ls", ...rest] = positionals
     const client = c.client()
+    if (sub === "gates" || sub === "gate") {
+      const [type] = rest
+      if (sub === "gate" && (!type || rest.length > 1 || !values.on === !values.off))
+        throw new UsageError("onyx units gate <type> --on <type> | --off")
+      const r =
+        sub === "gate"
+          ? await client.setGate(type!, values.off ? null : values.on!, values.description)
+          : await client.listGates()
+      if (!c.out.human) return void c.out.json(r)
+      if (!r.gates.length) return void c.out.line("no gates")
+      c.out.table(
+        ["TYPE", "RUNS FIRST ON", "DESCRIPTION"],
+        r.gates.map((g) => [g.type, g.on, g.description])
+      )
+      return
+    }
     if (sub === "ls") {
       const r = await client.listUnits()
       if (!c.out.human) return void c.out.json(r)

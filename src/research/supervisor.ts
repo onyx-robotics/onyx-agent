@@ -1026,10 +1026,15 @@ export class Supervisor {
     const run = about.length
       ? `\nAbout the run${r.ran?.staged && Object.keys(r.ran.numbers).length ? ", from its driver" : ""} (information, not its metrics): ${about.join(", ")}.`
       : ""
-    const staged = r.ran?.staged
-      ? ` They are the run's record; score/ holds its scoring's. When it failed its endpoint's gate, gate/ holds what it ran on the gate's kind of unit instead.`
+    const staged = r.ran?.staged ? ` They are the run's record; score/ holds its scoring's.` : ""
+    // the run that came first, on the kind of unit its endpoint is gated on
+    const simMetrics = Object.entries(r.sim?.metrics ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ")
+    const sim = r.sim
+      ? `\nOn ${r.sim.on} first (${r.endpoint} is gated on it): ${r.sim.outcome}${simMetrics ? `; ${simMetrics}` : ""}. What it left there is in gate/${simMetrics ? ", its scoring's in gate/score/" : ""}.`
       : ""
-    return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : ""}.${run}${files}${files && staged}\nLog (its end):\n${r.logTail}`
+    return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : ""}.${run}${sim}${files}${files && staged}\nLog (its end):\n${r.logTail}`
   }
 
   // ------------------------------------------------------------ endpoints
@@ -1093,7 +1098,6 @@ export class Supervisor {
     // a site's files are listed as soon as it ends, but its metrics only once the fold records
     // them: a success without metrics waits for them (a driver that sends none waits it out)
     if (ok && !Object.keys(metrics).length && looks < SITE_METRIC_LOOKS) return
-    seen.delete(id)
     const why = ok ? "" : `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
     const filesDir = join(this.experimentsDir(task), short(id))
     const into = async (job: string, l: JobFiles | null, sub: string) => {
@@ -1104,28 +1108,39 @@ export class Supervisor {
       return got.map((f) => (sub ? `${sub}/${f}` : f))
     }
     // an experiment in stages (stages.ts): what its run left, the record, is the experiment's
-    // files, with its scoring's beside them (score/); and, when it didn't succeed, its gate's
-    // (gate/), since that may be why
+    // files, with its scoring's beside them (score/)
     const run = typeof props.run === "string" ? props.run : null
+    // its run's kind of unit may be gated (docs/jobs.md, "Gates"): the app then put the run
+    // behind a run of the same commit on the gate's kind, and says which on the run. That run's
+    // scoring, when the campaign has that endpoint, is this run's own job (tools.ts)
+    const gate = run ? await this.gateOf(run).catch(() => null) : null
+    const simScoring = gate
+      ? (this.run.read<Record<string, string>>(`workers/${task}/sims.json`)?.[id] ?? null)
+      : null
+    let sim: ExperimentResult["sim"]
+    if (gate) {
+      const scored = simScoring ? await this.scoringOf(simScoring).catch(() => null) : null
+      // the experiment can end before the gate run's scoring does: look again a few times
+      const waiting = !scored?.ended || !Object.keys(scored.metrics).length
+      if (simScoring && !gate.failed && waiting && looks < SITE_METRIC_LOOKS) return
+      sim = { on: gate.on, outcome: gate.outcome, metrics: scored?.metrics ?? {} }
+    }
+    seen.delete(id)
     const files = run
       ? [...(await into(run, null, "")), ...(await into(id, listed, "score"))]
       : await into(id, listed, "")
-    // its run's kind of unit may be gated (docs/jobs.md, "Gates"): the app then put the run
-    // behind a run on the gate's kind and the gate's scoring of it, and says which on the run
     let gateLine = ""
-    const gate = !ok && run ? await this.gateOf(run).catch(() => null) : null
     if (gate) {
       files.push(...(await into(gate.run, null, "gate")))
-      files.push(...(await into(gate.job, null, "gate/score")))
-      gateLine = gate.failed
-        ? `IT DID NOT RUN ON ${String(props.endpoint)}: it failed that endpoint's gate on ${gate.on}, so nothing was sent to ${String(props.endpoint)}. The gate: ${gate.why}. What it ran on ${gate.on} is in gate/ (its log is gate/${SITE_LOG}; how the gate judged it, gate/score/${SITE_LOG}).\n`
-        : `its gate on ${gate.on}: ${gate.outcome}\n`
+      if (simScoring && !gate.failed) files.push(...(await into(simScoring, null, "gate/score")))
+      if (gate.failed)
+        gateLine = `IT DID NOT RUN ON ${String(props.endpoint)}: everything for ${String(props.endpoint)} first runs on ${gate.on}, and this commit's run there failed, so nothing was sent to ${String(props.endpoint)}. Why: ${gate.why}. What it did on ${gate.on} is in gate/ (its log is gate/${SITE_LOG}).\n`
     }
     // the log that says what happened: the stage that failed, when the experiment ended with what
     // it waited on; else its own (its scoring's, for one that's scored)
     const waited = !ok && (job.reason ?? "").startsWith("what it waited on")
     const logs = waited
-      ? [...(run ? [SITE_LOG] : []), `gate/score/${SITE_LOG}`, `gate/${SITE_LOG}`]
+      ? [...(gate?.failed ? [] : run ? [SITE_LOG] : []), `gate/${SITE_LOG}`]
       : [run ? `score/${SITE_LOG}` : SITE_LOG]
     const logAt = logs.find((f) => files.includes(f))
     const log = logAt ? readFileSync(join(filesDir, logAt), "utf8") : ""
@@ -1144,6 +1159,7 @@ export class Supervisor {
       ...(typeof props.measurement === "string" ? { measurement: props.measurement } : {}),
       logTail: (why ? `${why}\n` : "") + tail.slice(-LOG_TAIL),
       ...(ran ? { ran } : {}),
+      ...(sim ? { sim } : {}),
       filesDir,
       files,
       endedAt: Date.now(),
@@ -1154,14 +1170,15 @@ export class Supervisor {
     )
   }
 
-  /** The gate a run was put behind, if its kind of unit is gated: its jobs and how it ended. */
+  /**
+   * The run the app put in front of a run whose kind of unit is gated (docs/jobs.md, "Gates"):
+   * on which kind, and how it ended.
+   */
   private async gateOf(run: string) {
-    const item = (await this.onyx.getEntity(run)) as {
-      props: Record<string, unknown>
-    }
+    const item = (await this.onyx.getEntity(run)) as { props: Record<string, unknown> }
     const p = item.props ?? {}
-    if (typeof p.gate !== "string" || typeof p.gate_run !== "string") return null
-    const g = (await this.onyx.getEntity(p.gate)) as {
+    if (typeof p.gate_run !== "string") return null
+    const g = (await this.onyx.getEntity(p.gate_run)) as {
       statusClass?: string
       status?: string
       props: Record<string, unknown>
@@ -1169,12 +1186,22 @@ export class Supervisor {
     const outcome = String(g.statusClass ?? g.status ?? "not ended")
     return {
       run: p.gate_run,
-      job: p.gate,
-      on: String(g.props?.gate_on ?? "its gate's kind of unit"),
+      on: String(p.gate_on ?? "the kind of unit it's gated on"),
       outcome,
       failed: outcome === "failed" || outcome === "cancelled",
       why: String(g.props?.failure_reason ?? g.props?.reason ?? outcome),
     }
+  }
+
+  /** A scoring beside an experiment (a gate run's): whether it has ended, and its metrics. */
+  private async scoringOf(id: string) {
+    const job = (await this.onyx.getJob(id)) as { state: string }
+    const item = (await this.onyx.getEntity(id)) as {
+      metrics?: { property: string; value: number }[]
+    }
+    const metrics: Record<string, number> = {}
+    for (const m of item.metrics ?? []) metrics[m.property] = m.value
+    return { ended: job.state === "ended", metrics }
   }
 
   /**

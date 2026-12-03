@@ -87,6 +87,8 @@ driver.log          the job's log, as the instance writes it
 
 **3. A stop can come at any time** during `run`. The site-runner sets `ctx.cancelled` and calls `stop()` in another thread. `run` should notice (through `ctx.wait` or `ctx.cancelled`), bring the resource to a safe state and return. If `stop` doesn't return within `stop_timeout_s`, or `run` hasn't returned that long after it, the instance's process is killed. The job is then reported `cancelled`, or `failed` / `job` for the deadline.
 
+**Safety is the driver's, or something under it, on every job.** Nothing above the driver checks what a job does to the system. Something watches the system's limits while a job runs and stops it at the first one exceeded: the driver where it sees the system fast enough, else what's under it (a controller, firmware, a safety PLC, a simulator's own monitor). Either way the driver fails the job with `JobFault("limit_exceeded", "<which limit, the value, the bound, when>")`, and nothing that waits on that job runs. A simulator that stands in for hardware watches the hardware's limits: that's what a gate on the hardware relies on ([SETUP.md](SETUP.md), "Gates").
+
 **4. What `run` returns becomes the result:**
 
 | `run`… | becomes |

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { researchConfig } from "./config"
-import { experimentJobs } from "./stages"
+import { experimentJobs, gateScoring } from "./stages"
 
 const config = (endpoints: Record<string, unknown>[]) =>
   researchConfig.parse({
@@ -63,11 +63,46 @@ test("an experiment is run, then judged: the experiment is the scoring of the ru
   expect(exp!.links).toEqual([{ rel: "tests", dst: "hyp" }])
 })
 
-test("a gate isn't the campaign's to set: it's declared with the drivers, and the app applies it", () => {
+test("a gate isn't the campaign's to set: an admin sets it, and the app applies it", () => {
   expect(() =>
     config([
       { type: "arm.sim", site: true, scorer: "python judge.py" },
       { type: "arm.real", site: true, scorer: "python judge.py", gate: "arm.sim" },
     ])
-  ).toThrow("declared with the drivers")
+  ).toThrow("an admin sets it")
+})
+
+test("the run in front of a gated experiment is scored by the campaign's scorer for that endpoint, beside the experiment", () => {
+  const cfg = config([
+    { type: "arm.real", site: true, scorer: "python judge.py" },
+    { type: "arm.sim", site: true, scorer: "python judge.py", timeoutS: 90 },
+  ])
+  const job = gateScoring(
+    {
+      id: "exp",
+      endpoint: cfg.endpoints[0]!,
+      remote: cfg.remote,
+      commit: "c0ffee",
+      branch: "worker/1",
+      scorer: "ba5e",
+      timeLimits: {},
+      name: "raise kp",
+      props: { kind: "measure", packet: "p.json" },
+      newId: () => "sim-score",
+    },
+    cfg.endpoints[1]!,
+    "gate-run"
+  )
+  // a plain job after the app's run on the gate's kind: nothing waits on it
+  expect(job).toMatchObject({ id: "sim-score", type: "job", on: "onyx.compute", after: "gate-run" })
+  expect(job.props).toMatchObject({
+    stage: "score",
+    endpoint: "arm.sim",
+    record: { job: "gate-run" },
+    gate_for: "exp",
+    time_limit_s: 90,
+    packet: "p.json",
+    // judged from the commit the experiment's own scorer is taken from, not the commit under test
+    git: { commit: "ba5e" },
+  })
 })

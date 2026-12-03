@@ -220,25 +220,20 @@ git push git@github.com:you/project.git HEAD:refs/heads/x  # from any clone: ref
 For an https URL, use `token_file` instead: a file holding a fine-grained token with read-only
 access to that repository's contents.
 
-### Gates
+### Gates, and who is responsible for safety
 
-A gate makes every job for one kind of unit first pass on another: a robot, after its simulator. It's optional, it's declared here, with the drivers, and the app applies it to every job sent to the gated type, whoever sends it and from wherever. Declare it in the site file of the site that runs the simulator:
+A gate makes every job for one kind of unit first run on another: a robot, after its simulator. It isn't set in the site file. An admin of the org sets it, and lifts it, at any time:
 
-```toml
-[site]
-slots = 1                                   # compute: the gate's scoring runs here
-
-[gates."acme.arm"]                          # the gated type: the robot
-on = "acme.arm_sim"                         # what a job has to pass on first: a unit type of this site
-scorer = ["python3", "/opt/acme/gate.py"]   # says whether a run passed
-limits = "/opt/acme/limits.json"            # the limits a run has to stay within (optional)
-description = "no joint over 8 A, every pose reached"   # shown to whoever submits
+```bash
+onyx units gate acme.arm --on acme.arm_sim --description "the arm's limits, in sim"
+onyx units gate acme.arm --off
+onyx units gates
 ```
 
-- **`scorer`** is run after the simulator's run, on this machine, with the run's files in `$ONYX_RECORD` (`_onyx/run.json` among them: how the run went). Exit 0 means passed; anything else failed, and the end of its output is the reason the submitter gets. It decides only that: no metrics come from it, and an experiment's own scorer is another thing (the research project's).
-- **`limits`** is data, given to the drivers of both types as `limits` in a job's params. A driver that crosses one says so (`conditions["violation"] = {"limit", "value", "bound", "at_s"}`, or for a program run by `local_program`, a `violation.json` in `$ONYX_OUT`), and, when the job's params have `stop_at_limit` (every gate run does), stops there. A run stopped at a limit has failed its gate without the scorer being run. Other runs on the simulator note the first limit they cross and carry on.
-- **What then happens to a job for the robot:** the app queues a run of it on `on`, then the gate's scoring, then the job itself, which is offered to the robot's site only if the scoring passed.
-- **Taking it off:** remove the section. The running site reports the change and the type is ungated.
+- **What then happens to a job for the robot:** the app queues a run of it on the simulator first, and offers the job to the robot's site only if that run succeeded. Whoever sent it is told it didn't run on the robot, and why.
+- **What fails the simulator's run is the simulator's side, not the app.** Safety is the driver's, or something under it, on every job, gated or not: something watches the system's limits for as long as a job runs and stops it at the first one exceeded. That's the driver itself where it sees the system fast enough; where it doesn't, it's what's under the driver (a controller, firmware, a safety PLC, the simulator's own monitor), and the driver reports why it stopped. Either way the job fails with `JobFault("limit_exceeded", "<which limit, the value, the bound, when>")`. A program run by `local_program` says the same by leaving `violation.json` in `$ONYX_OUT` (`{"limit", "value", "bound", "at_s"}`).
+- **A simulator used as a gate watches the robot's limits.** That is all a gate checks: a simulator that watches nothing passes everything. Keep the limits as data beside the drivers (a file both drivers' config points at), so the two can't drift apart.
+- **Nothing here judges how good a run was.** A run on the simulator is scored, if at all, by the research project's scorer for that endpoint, like any other run there.
 
 ## 4. Enrol the site
 

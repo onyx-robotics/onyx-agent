@@ -17,7 +17,7 @@ import { changedPaths, commitAndPush, measurementOf } from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
-import { experimentJobs } from "./stages"
+import { experimentJobs, gateScoring } from "./stages"
 import { runFromEnv, type ExperimentResult, type RunDir } from "./state"
 
 export interface Board {
@@ -570,10 +570,10 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           for (const p of e.run.read<string[]>(`workers/${x.task}/pending.json`) ?? [])
             if (!s.results[p]) inFlight++
       // what the experiment is made of (stages.ts): its run, its scoring by the endpoint's
-      // scorer, and the same commit through the endpoint's gate first when it has one. An endpoint
+      // scorer. An endpoint
       // with a run command runs on this machine's site's compute, which reads the command from
       // the commit; a site's endpoint, on a unit of its own type
-      const jobs = experimentJobs({
+      const spec = {
         id,
         endpoint: ep,
         remote: e.cfg.remote,
@@ -592,13 +592,27 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         ],
         createdBy: e.agent,
         newId: () => e.onyx.newId(),
-      })
-      const sent = await e.onyx.submitJobs(jobs)
+      }
+      const sent = await e.onyx.submitJobs(experimentJobs(spec))
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
-      // a gate on the endpoint's kind of unit, which the app put the run behind
+      // a gate on the endpoint's kind of unit: the app put the run behind a run of this commit on
+      // the gate's kind. That run is scored too, when this campaign has an endpoint for it
       const gate = sent.jobs.find((j) => j.gate)?.gate
+      const simEp = gate && e.cfg.endpoints.find((x) => x.type === gate.on)
+      let simScored = false
+      if (gate && simEp) {
+        const scoring = gateScoring(spec, simEp, gate.run)
+        simScored = await e.onyx.submitJobs([scoring]).then(
+          () => true,
+          () => false
+        )
+        if (simScored) {
+          const sims = e.run.read<Record<string, string>>(`workers/${task}/sims.json`) ?? {}
+          e.run.write(`workers/${task}/sims.json`, { ...sims, [id]: scoring.id })
+        }
+      }
       const gated = gate
-        ? ` ${ep.type} is gated: this commit first runs on ${gate.on} and has to pass its gate${gate.description ? ` (${gate.description})` : ""}. If it doesn't pass, it will NOT run on ${ep.type} at all: you'll get the gate's result and the ${gate.on} run's files instead.`
+        ? ` ${ep.type} is gated: this commit first runs on ${gate.on}${gate.description ? ` (${gate.description})` : ""}. If that run fails, for example because it was stopped at a limit, this experiment will NOT run on ${ep.type} at all: you'll be told why, with the ${gate.on} run's files.${simScored ? ` The ${gate.on} run is scored too, and you'll get its metrics with the result.` : ""}`
         : ""
       return `experiment ${id} queued on ${ep.type} (then scored) at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s.${gated} End your turn now: you'll be resumed with its result.`
     },

@@ -7,7 +7,9 @@
  *   experiment itself is the scoring of that record by its endpoint's `scorer`, on compute,
  *   after it. A run never judges itself;
  * - a gate isn't made here: where the run's kind of unit is gated, the app puts the run behind
- *   its gate when it's submitted (docs/jobs.md, "Gates"), and says so in its answer.
+ *   a run of the same commit on the gate's kind when it's submitted (docs/jobs.md, "Gates"), and
+ *   says so in its answer. That run is scored like any other on its endpoint, when the campaign
+ *   has that endpoint (`gateScoring`): what it measured there comes back with the experiment.
  *
  * Whatever the stages, the experiment's id is the id of the job that carries its metrics, so
  * everything that reads an experiment reads that one.
@@ -111,4 +113,34 @@ function stages(
       },
     },
   ]
+}
+
+/**
+ * The scoring of the run the app put in front of a gated experiment: the same commit, on the
+ * gate's kind of unit, judged by the campaign's own scorer for that endpoint. A job beside the
+ * experiment, not a stage of it: the experiment doesn't wait on it, and passes or fails without it.
+ */
+export function gateScoring(x: ExperimentSpec, on: Endpoint, gateRun: string): StageJob {
+  return {
+    priority: x.priority,
+    ...(x.createdBy ? { createdBy: x.createdBy } : {}),
+    id: x.newId(),
+    type: "job",
+    on: COMPUTE,
+    after: gateRun,
+    name: `in ${on.type} first: ${x.name}`.slice(0, 500),
+    props: {
+      ...x.props,
+      git_sha: x.commit,
+      branch: x.branch,
+      endpoint: on.type,
+      time_limit_s: x.timeLimits[on.type] ?? on.timeoutS,
+      stage: "score",
+      gate_for: x.id,
+      run: gateRun,
+      record: { job: gateRun },
+      scorer: x.scorer,
+      git: { url: x.remote, commit: x.scorer, ref: x.branch },
+    },
+  }
 }

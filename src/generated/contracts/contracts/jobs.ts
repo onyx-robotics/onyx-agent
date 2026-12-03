@@ -71,14 +71,14 @@ export interface SubmitJobsResult {
     id: string
     duplicate: boolean
     /**
-     * its kind of unit is gated (docs/jobs.md, "Gates"): it was put behind a run on the gate's kind
-     * (`run`) and the gate's scoring of that run's record (`job`), and starts only if that passes
+     * its kind of unit is gated (docs/jobs.md, "Gates"): it was put behind a run of the same job on
+     * the gate's kind (`run`), and starts only if that run succeeds
      */
-    gate?: { on: string; run: string; job: string; description: string }
+    gate?: { on: string; run: string; description: string }
   }[]
 }
 
-/** A gate (docs/jobs.md, "Gates"): what runs on `type` first has to pass on `on`. */
+/** A gate (docs/jobs.md, "Gates"): what runs on `type` first has to run on `on` without failing. */
 export interface UnitGate {
   type: string
   on: string
@@ -138,12 +138,13 @@ export const runnerUnit = z.object({
   reason: z.string().max(500).optional(),
 })
 
-/** A gate this runner's site declares: jobs for `type` first have to pass on `on`, which it offers. */
-export const runnerGate = z.object({
+/** Set a gate on a kind of unit (admins), or lift it (`on: null`). */
+export const setGateInput = z.object({
   type: z.string().min(1),
-  on: z.string().min(1),
+  on: z.string().min(1).nullable(),
   description: z.string().max(1000).default(""),
 })
+export type SetGateInput = z.input<typeof setGateInput>
 
 export const runnerHeld = z.object({ id: uuid, attempt: z.number().int().min(1) })
 
@@ -175,11 +176,6 @@ export const runnerSyncInput = z.object({
   version: z.string().max(64).optional(),
   /** every unit it offers, each call: only a change costs anything */
   units: z.array(runnerUnit).max(1000),
-  /**
-   * every gate its site declares, each call (docs/jobs.md, "Gates"): one it stops sending is taken
-   * off. Left out by a runner that knows nothing of gates: what's declared stays as it is
-   */
-  gates: z.array(runnerGate).max(100).optional(),
   /** every attempt it holds, in its journal and not finally reported */
   held: z.array(runnerHeld).max(10_000).default([]),
   /** each checked on its own: one that's wrong comes back in `rejected` */

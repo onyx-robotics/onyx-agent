@@ -311,11 +311,20 @@ export class OnyxClient {
   }
 
   /**
-   * The org's gates (docs/jobs.md, "Gates"): a job for `type` first has to pass on `on`. The app
-   * applies them when a job is submitted; this is to know before.
+   * The org's gates (docs/jobs.md, "Gates"): a job for `type` first runs on `on`, and goes no
+   * further if that run fails. The app applies them when a job is submitted; this is to know before.
    */
   listGates() {
     return this.request<{ gates: UnitGate[] }>("GET", "/units/gates")
+  }
+
+  /** Set a gate on a kind of unit, or lift it (`on: null`). Admins only. */
+  setGate(type: string, on: string | null, description?: string) {
+    return this.request<{ gates: UnitGate[] }>("POST", "/units/gates", {
+      type,
+      on,
+      ...(description ? { description } : {}),
+    })
   }
 
   /** What's in flight. */

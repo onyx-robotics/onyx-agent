@@ -85,6 +85,11 @@ export interface ExperimentResult {
    * driver measured when a scorer judges it. Information, never the experiment's metrics
    */
   ran?: { durationS: number | null; numbers: Record<string, number>; staged: boolean }
+  /**
+   * its endpoint is gated: the run of the same commit on the gate's kind of unit that came first
+   * (docs/jobs.md, "Gates"), how it ended, and its metrics when the campaign scores that endpoint
+   */
+  sim?: { on: string; outcome: string; metrics: Record<string, number> }
   /** a site's experiment: where its files were downloaded to, and their paths in it */
   filesDir?: string
   files?: string[]
