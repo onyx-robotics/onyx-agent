@@ -286,3 +286,29 @@ test("an unknown flag is a usage error with the command's usage, exit 2 (#255)",
   expect(r.out).toContain("\nonyx research insight --claim")
   expect(calls).toEqual([])
 })
+
+// `image` and `finish --state` upload a file the agent names: one outside its directories (a
+// held-out recording, a key) would reach the graph through them
+test("an agent's onyx research uploads only files in its directories", async () => {
+  fakeRun(() => ({}), { tracks: [], hypotheses: [] })
+  const mine = mkdtempSync(join(tmpdir(), "onyx-mine-"))
+  const other = mkdtempSync(join(tmpdir(), "onyx-other-"))
+  writeFileSync(join(other, "heldout.png"), "x")
+  writeFileSync(join(other, "state.md"), "x".repeat(300))
+  const saved = { readable: process.env.ONYX_READABLE, task: process.env.ONYX_TASK }
+  process.env.ONYX_READABLE = mine
+  process.env.ONYX_TASK = "t"
+  try {
+    const img = await research("image", join(other, "heldout.png"), "--on", "x")
+    expect([img.code, img.out]).toEqual([2, expect.stringContaining("is outside your worktree")])
+    const fin = await research("finish", "--state", join(other, "state.md"), "--verdict", "refuted")
+    expect([fin.code, fin.out]).toEqual([2, expect.stringContaining("is outside your worktree")])
+  } finally {
+    for (const [k, v] of [
+      ["ONYX_READABLE", saved.readable],
+      ["ONYX_TASK", saved.task],
+    ] as const)
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+  }
+})

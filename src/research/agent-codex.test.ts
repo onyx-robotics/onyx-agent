@@ -79,11 +79,14 @@ test("a worker's turn: its gate as the hook, edits only in its directories, no s
   expect(a.join(" ")).not.toContain("writable_roots")
   const hook = a.find((x) => x.startsWith("hooks.PreToolUse="))!
   expect(hook).toContain(`'research' 'gate' '${rules}'`)
-  // the rules it's held to are the agent's own, and where it may edit, where it works first
+  // the rules it's held to are the agent's own, and where it may read and edit, where it works first
   expect(JSON.parse(readFileSync(rules, "utf8"))).toEqual({
     ...workerTools(),
+    readable: [run.cwd, "/w", "/exp"],
     writable: [run.cwd, "/w", "/exp"],
   })
+  // the gate decides what runs, not the user's or the project's execpolicy rules
+  expect(a).toContain("--ignore-rules")
   // no model: the user's Codex default; the prompt on stdin (`-`), not an argument (E2BIG)
   expect(a).not.toContain("-m")
   expect(a.at(-1)).toBe("-")

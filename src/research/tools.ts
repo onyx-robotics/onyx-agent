@@ -4,7 +4,7 @@
  * (`ONYX_AGENT`), and to the run's directory what the supervisor needs to see.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { basename, delimiter, join } from "node:path"
 import { parseArgs } from "node:util"
 
 import { FILE_MAX_BYTES } from "../generated/contracts/contracts"
@@ -13,6 +13,7 @@ import type { OnyxClient } from "../sdk"
 
 import { NO_TOOLS, runAgent } from "./agents"
 import { loadConfig, type LoadedConfig, modelFor } from "./config"
+import { within } from "./gate"
 import { changedPaths, commitAndPush, measurementOf } from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
@@ -68,6 +69,18 @@ function env(): Env {
   const agent = process.env.ONYX_AGENT
   if (!agent) throw new Error("ONYX_AGENT isn't set")
   return { run, cfg: loadConfig(cfgPath), onyx: client(), agent }
+}
+
+/**
+ * A file an agent names for `onyx research` to read and upload (`image`, `finish --state`): in
+ * its directories (ONYX_READABLE, which its turn sets), as everything it reads is. Run by hand,
+ * with no ONYX_READABLE, any file.
+ */
+function agentFile(file: string): string {
+  const dirs = process.env.ONYX_READABLE?.split(delimiter).filter(Boolean)
+  if (dirs?.length && !within(file, dirs, process.cwd()))
+    throw new Usage(`${file} is outside your worktree and the directories you're given`)
+  return file
 }
 
 const board = (run: RunDir) => run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }
@@ -698,7 +711,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       if (!on) throw new Usage("--on <item>: the hypothesis, experiment or insight it belongs to")
       const lines: string[] = []
       for (const file of files) {
-        if (!existsSync(file)) throw new Usage(`${file}: no such file`)
+        if (!existsSync(agentFile(file))) throw new Usage(`${file}: no such file`)
         const bytes = new Uint8Array(readFileSync(file))
         if (bytes.byteLength > FILE_MAX_BYTES)
           throw new Usage(
@@ -727,7 +740,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       if (!task) throw new Usage("finish is a worker's command")
       if (!o.verdict || !["supported", "refuted", "unclear"].includes(o.verdict))
         throw new Usage("--verdict supported|refuted|unclear")
-      if (!o.state || !existsSync(o.state))
+      if (!o.state || !existsSync(agentFile(o.state)))
         throw new Usage("finish --state <file>: write your state first")
       const text = readFileSync(o.state, "utf8")
       if (text.trim().length < 200)

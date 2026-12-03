@@ -2,7 +2,7 @@
 # Install the onyx command: the release binary for this machine, checked against the release's
 # SHA256SUMS. No Bun or Node needed.
 #
-#   curl -fsSL https://raw.githubusercontent.com/onyx-robotics/onyx-agent/main/scripts/install.sh | sh
+#   curl -fsSL https://onyxresearch.ai/install.sh | bash
 #
 # ONYX_VERSION picks a release (v0.2.0; the latest by default), ONYX_INSTALL_DIR where onyx goes
 # (~/.local/bin by default). ONYX_RELEASE_URL is a folder with the binaries and SHA256SUMS to use

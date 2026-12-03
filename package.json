@@ -46,7 +46,6 @@
     "dist/**/*.js",
     "dist/**/*.js.map",
     "skills",
-    "GETTING_STARTED.md",
     "docs",
     "CHANGELOG.md"
   ],

@@ -5,9 +5,11 @@
  * worker after its experiments end, the var-op when it's woken). Linux and macOS.
  */
 import { appendFileSync } from "node:fs"
+import { delimiter } from "node:path"
 
 import { claude } from "./agent-claude"
 import { codex } from "./agent-codex"
+import { agentDirs } from "./gate"
 
 export interface AgentRun {
   /** the CLI it's a session of (AGENT_CLIS: a config's `agent`) */
@@ -40,6 +42,10 @@ export interface AgentRun {
  */
 export interface AgentTools {
   tools: string[]
+  /**
+   * The rules, with file tools by bare name: where they may look is the run's directories
+   * (agentDirs), which each CLI's turn scopes them to, and the gate checks.
+   */
   allow: string[]
   mode: "dontAsk"
 }
@@ -57,14 +63,34 @@ export interface AgentResult {
 /** the coding agent a run's agents are sessions of when its config doesn't say (agent-check.ts knows how to check each one) */
 export const DEFAULT_AGENT = "claude"
 
-/** read-only git: what a worker may look at in its worktree's history */
-const GIT_READ = ["git status*", "git diff*", "git log*", "git show*"]
+/**
+ * read-only git: what a worker may look at in its worktree's history. Each bare, and with
+ * arguments after a space: a rule `git log*` would match `git logx` too. The gate refuses their
+ * flags that reach past the repository (`--no-index`, `--output`).
+ */
+const GIT_READ = ["status", "diff", "log", "show"].flatMap((c) => [`git ${c}`, `git ${c} *`])
 /**
  * Shell helpers that read or print and run no program. Agents wrap their commands in them (`cd x
  * && …`, `… | tail -30`, `…; echo $?`): every part of a compound command needs a rule, so without
- * them the quick evaluation itself would be refused. A part that runs a program is still refused.
+ * them the quick evaluation itself would be refused. A part that runs a program is still refused,
+ * and the gate holds the paths they take to the agent's directories. A space before each `*`:
+ * `ls*` would let `lsof` run, `echo*` `echo$X`.
  */
-const SHELL_READ = ["cd *", "ls*", "cat *", "head*", "tail*", "wc *", "grep *", "echo*", "pwd"]
+const SHELL_READ = [
+  "cd *",
+  "ls",
+  "ls *",
+  "cat *",
+  "head",
+  "head *",
+  "tail",
+  "tail *",
+  "wc *",
+  "grep *",
+  "echo",
+  "echo *",
+  "pwd",
+]
 
 /**
  * A worker: it reads and edits the code, and its shell runs only `onyx research` and read-only git. Anything else is refused: it can't run
@@ -97,6 +123,37 @@ export function readOnlyTools(commands: string[]): AgentTools {
 
 /** No tools: an agent that answers from what it's told (a ghost) */
 export const NO_TOOLS: AgentTools = { tools: [], allow: [], mode: "dontAsk" }
+/**
+ * What an agent's process gets of the supervisor's environment, by name: what its CLI needs to
+ * sign in, and its shell and git to work. Never the user's onyx sign-in (ONYX_TOKEN, ONYX_API_KEY:
+ * its `onyx research` uses the run's key) or any other token or secret of theirs, which its shell
+ * could print.
+ */
+const PASSED_ENV = new RegExp(
+  `^(${[
+    // the shell, and the machine
+    "PATH|HOME|USER|LOGNAME|SHELL|TERM|COLORTERM|TMPDIR|TZ|LANG|LC_\\w+|XDG_\\w+",
+    "(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS",
+    // git pushes a worker's commits (`onyx research experiment`) with the user's credentials
+    "SSH_AUTH_SOCK|GIT_SSH|GIT_SSH_COMMAND|GH_CONFIG_DIR",
+    // Claude Code: its config, a key or a cloud provider's
+    "CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_\\w+|CLAUDE_CODE_SKIP_\\w+_AUTH",
+    "ANTHROPIC_\\w+|AWS_\\w+|CLOUD_ML_REGION|VERTEX_REGION_\\w+|GOOGLE_APPLICATION_CREDENTIALS",
+    // Codex CLI
+    "CODEX_HOME|CODEX_API_KEY|OPENAI_API_KEY|OPENAI_BASE_URL",
+  ].join("|")})$`
+)
+
+/** An agent's environment: what passes of `from`, then the run's own (`own`, which wins). */
+export function agentEnvironment(
+  own: Record<string, string>,
+  from: Record<string, string | undefined> = process.env
+): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [k, v] of Object.entries(from)) if (v !== undefined && PASSED_ENV.test(k)) env[k] = v
+  return { ...env, ...own }
+}
+
 /** after an agent exits, how long its output is read for (a command it started may hold it open) */
 const OUTPUT_GRACE_MS = 3_000
 
@@ -139,7 +196,8 @@ export async function runAgent(a: AgentRun): Promise<AgentResult> {
   const proc = Bun.spawn(turn.argv, {
     cwd: a.cwd,
     stdin: new Response(turn.stdin),
-    env: { ...process.env, ...a.env },
+    // its `onyx research` reads only files in its directories (`image`, `finish --state`)
+    env: agentEnvironment({ ...a.env, ONYX_READABLE: agentDirs(a).join(delimiter) }),
     stdout: "pipe",
     stderr: "pipe",
   })
