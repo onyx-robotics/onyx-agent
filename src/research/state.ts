@@ -89,7 +89,7 @@ export interface ExperimentResult {
    * its endpoint is gated: the run of the same commit on the gate's kind of unit that came first
    * (docs/jobs.md, "Gates"), how it ended, and its metrics when the campaign scores that endpoint
    */
-  sim?: { on: string; outcome: string; metrics: Record<string, number> }
+  sim?: { on: string; outcome: string; metrics: Record<string, number>; note?: string }
   /** its endpoint has no scorer: it's its run alone, with a record and no metrics (stages.ts) */
   unscored?: true
   /** a site's experiment: where its files were downloaded to, and their paths in it */

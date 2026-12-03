@@ -90,6 +90,12 @@ const LOG_TAIL = 6_000
 /** how often a site's experiments are looked up, and how many looks an end gets for its metrics */
 const SITE_POLL_MS = 3_000
 const SITE_METRIC_LOOKS = 5
+/**
+ * how long an experiment that has ended waits for the scoring of its gate run, which is beside it
+ * and can still be in line: twice that scoring's time limit, and at least this. A worker is told
+ * of an experiment once every job of it has ended; past this, it's told that one hadn't
+ */
+const SIM_SCORING_WAIT_MS = 10 * 60_000
 /** a site's experiment's files are downloaded for its worker up to these sizes (bytes) */
 const SITE_FILE_MAX = 20 * 1024 * 1024
 const SITE_FILES_MAX = 100 * 1024 * 1024
@@ -1037,7 +1043,7 @@ export class Supervisor {
       .map(([k, v]) => `${k}=${v}`)
       .join(", ")
     const sim = r.sim
-      ? `\nOn ${r.sim.on} first (${r.endpoint} is gated on it): ${r.sim.outcome}${simMetrics ? `; ${simMetrics}` : ""}. What it left there is in gate/${simMetrics ? ", its scoring's in gate/score/" : ""}.`
+      ? `\nOn ${r.sim.on} first (${r.endpoint} is gated on it): ${r.sim.outcome}${simMetrics ? `; ${simMetrics}` : ""}. What it left there is in gate/${simMetrics ? ", its scoring's in gate/score/" : ""}.${r.sim.note ? ` But ${r.sim.note}.` : ""}`
       : ""
     return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : notScored}.${run}${sim}${files}${files && staged}\nLog (its end):\n${r.logTail}`
   }
@@ -1129,10 +1135,31 @@ export class Supervisor {
     let sim: ExperimentResult["sim"]
     if (gate) {
       const scored = simScoring ? await this.scoringOf(simScoring).catch(() => null) : null
-      // the experiment can end before the gate run's scoring does: look again a few times
-      const waiting = !scored?.ended || !Object.keys(scored.metrics).length
-      if (simScoring && !gate.failed && waiting && looks < SITE_METRIC_LOOKS) return
-      sim = { on: gate.on, outcome: gate.outcome, metrics: scored?.metrics ?? {} }
+      let note: string | undefined
+      if (simScoring && !gate.failed) {
+        // the experiment can end before the gate run's scoring does: the worker is told once
+        // that has ended too, so it hears of the experiment once, with everything
+        const wait = Math.max(SIM_SCORING_WAIT_MS, 2000 * (scored?.limitS ?? 0))
+        if (!scored?.ended) {
+          if (looks * SITE_POLL_MS < wait) return
+          note = `its scoring there (job ${simScoring}) hadn't ended ${Math.round(wait / 60_000)} min after the experiment did, so its metrics aren't here`
+        } else if (scored.outcome !== "succeeded")
+          note = `its scoring there failed (${scored.why}): its log is gate/score/${SITE_LOG}`
+        else if (!Object.keys(scored.metrics).length) {
+          // its metrics are recorded a moment after its end is visible
+          const since = (seen.get(`${id}:sim`) ?? 0) + 1
+          seen.set(`${id}:sim`, since)
+          if (since < SITE_METRIC_LOOKS) return
+          note = `its scoring there reported no metrics: its log is gate/score/${SITE_LOG}`
+        }
+      }
+      seen.delete(`${id}:sim`)
+      sim = {
+        on: gate.on,
+        outcome: gate.outcome,
+        metrics: scored?.metrics ?? {},
+        ...(note ? { note } : {}),
+      }
     }
     seen.delete(id)
     const files = run
@@ -1205,13 +1232,26 @@ export class Supervisor {
 
   /** A scoring beside an experiment (a gate run's): whether it has ended, and its metrics. */
   private async scoringOf(id: string) {
-    const job = (await this.onyx.getJob(id)) as { state: string }
+    const job = (await this.onyx.getJob(id)) as {
+      state: string
+      outcome: string | null
+      failure: string | null
+      reason: string | null
+    }
     const item = (await this.onyx.getEntity(id)) as {
+      props?: Record<string, unknown>
       metrics?: { property: string; value: number }[]
     }
     const metrics: Record<string, number> = {}
     for (const m of item.metrics ?? []) metrics[m.property] = m.value
-    return { ended: job.state === "ended", metrics }
+    const limit = item.props?.time_limit_s
+    return {
+      ended: job.state === "ended",
+      outcome: job.outcome,
+      why: `${job.failure ?? job.outcome ?? "failed"}: ${job.reason ?? "no reason given"}`,
+      metrics,
+      limitS: typeof limit === "number" ? limit : 0,
+    }
   }
 
   /** A site's experiment's files, downloaded into dir (downloadFiles): what it got, by path. */
