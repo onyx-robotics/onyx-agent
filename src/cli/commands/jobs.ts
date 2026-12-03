@@ -92,6 +92,9 @@ runner as given (at most 16 KB: what's large goes behind a pointer). --link reco
 times to try again after a failure that isn't its own (default none). A file has one job a line, as
 JSON, with these same fields ({"on": "...", "props": {...}}); it's sent in batches of ${BATCH}.
 
+Where --on is a gated kind of unit (onyx units gates), the job first runs on the gate's kind, and
+on its own only if that run succeeds: the answer says so, with the first run's id (gate, in JSON).
+
 --wait follows until it's ended: the exit code is 0 if it succeeded, ${EXIT.jobFailed} otherwise.`,
   async run(c) {
     const { values } = flags(c.argv, {
@@ -118,7 +121,19 @@ JSON, with these same fields ({"on": "...", "props": {...}}); it's sent in batch
       const r = await client.submitJobs(jobs)
       ids.push(...r.jobs.map((j) => j.id))
       if (c.out.human)
-        for (const j of r.jobs) c.out.line(`${j.duplicate ? "already queued" : "queued"} ${j.id}`)
+        r.jobs.forEach((j, i) => {
+          c.out.line(`${j.duplicate ? "already queued" : "queued"} ${j.id}`)
+          // its kind of unit is gated: say what runs first, and what happens if that fails
+          if (j.gate) {
+            const on = jobs[i]?.on ?? "its kind of unit"
+            c.out.line(
+              `  ${on} is gated: this job first runs on ${j.gate.on}${j.gate.description ? ` (${j.gate.description})` : ""}, as job ${j.gate.run}.`
+            )
+            c.out.line(
+              `  It runs on ${on} only if that run succeeds; if not, it ends failed without running.`
+            )
+          }
+        })
       else if (!values.wait) for (const j of r.jobs) c.out.ndjson(j)
     }
     if (values.file) {
