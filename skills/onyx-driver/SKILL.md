@@ -108,7 +108,7 @@ These run the folder as it is: nothing is committed or installed, and no site is
 - **`driver.toml`**: the unit type and its `label`, its `fidelity` (`sim`, `hil`, `hardware`, `build`), the units (`instances`, one per resource, each with what tells it apart), `time_limit_s`, and `[config]`: the site's settings and limits, never taken from a job.
 - **`run()`** starts the job's work with `ctx.run_process(command, cwd=, env=)`, which streams its output to the job's log and gives back a handle. Read the job's params from `inp / "params.json"`.
 - **`stop()` is the driver's, always.** The site only asks. The template's ends the process the job started; add what else this system needs (halt a motion, brake, park, close a session), in the order that's safe for it.
-- **`health()`** says truthfully whether a job could run now, from what the system says. Cheap, and it never starts or moves anything.
+- **`health()`** says truthfully whether a job could run now, from what the system says: `Health(True)`; `Health.busy("charging")` when it can't just now for a reason that passes by itself (charging, homing, warming up, someone using it by hand), which keeps jobs away without anyone being called; `Health(False, "why")` only when something is wrong and a person should look. Cheap, and it never starts or moves anything.
 - **`check()`** refuses a request that can't be run, before anything starts: raise `JobFault`.
 - **`reset()`** for a `hardware` or `hil` unit: it runs before and after every job.
 - **The record** is what `run()` leaves in `out`: the raw data at the system's own rate, the events, the logs, in plain formats (CSV, JSON lines). Return it complete even when the job fails or is stopped.

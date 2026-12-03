@@ -138,7 +138,7 @@ max_speed = 1.5
 | Call | When the site makes it | Answer | Limit |
 |---|---|---|---|
 | `describe()` | When the instance starts | `Unit(self.id, self.config["unit_type"])`: what this unit is | 60 s |
-| `health()` | Between jobs (every `health_interval_s`, 60), after each job, after a failure | `Health(True)`, or `Health(False, "why")`: can it run a job now? Cheap, and it never starts or moves anything | 60 s |
+| `health()` | Between jobs (every `health_interval_s`, 60), after each job, after a failure | `Health(True)`: it can take a job now. `Health.busy("charging")` (optionally `until=`): it can't just now, for a reason of its own that passes (charging, homing, warming up, in use by hand); nothing is wrong, it's given no jobs meanwhile and is never taken out of service for it. `Health(False, "why")`: something is wrong; twice in a row and the unit is out of service until a person looks. Cheap, and it never starts or moves anything |
 | `check(inp)` *(optional)* | Before a job starts | nothing; raise `JobFault` to refuse the job | the job's deadline |
 | `reset()` *(physical units)* | Before and after every job | `RunResult`: what it did | the deadline before; 300 s after |
 | `run(inp, out, ctx)` | To run a job | `RunResult` | the job's deadline |
@@ -212,6 +212,7 @@ out/                empty
 
 - **A program, or a simulator, per job:** `ctx.run_process` in `run`, `proc.end()` in `stop`. This is the template.
 - **A service each job talks to** (a simulator to connect to, a server): start it in `run` before the job's code, wait until it's ready, point the job's code at it (an environment variable), and end it in a `finally`. If it's slow to start and safe to reuse, start it once in `__init__` and reset it between jobs instead.
+- **A system that's sometimes busy on its own** (a robot charging or homing, a rig warming up, a bench someone is using by hand): answer `Health.busy("charging")` from `health()` while it is. The unit stays in service, shows the reason in onyx-app, and takes no jobs; a job waiting for it says what it waits for, and runs when the driver answers `Health(True)`. A job that reaches the unit just as it turns busy is handed back to the queue untouched: it hasn't failed, and no retry is spent.
 - **A platform that's always running** (a robot that takes jobs over its own interface): connect in `__init__`, answer `health()` from what the platform says, and in `run` send the job, follow it and collect what it left. `stop()` tells the platform to stop, the way that's safe for it.
 - **The system is on another machine:** `run` sends the work over SSH (or another channel), streams the output back, and copies the results into `out/`.
 - **A system whose SDK isn't in Python:** call it from the class, as a command.

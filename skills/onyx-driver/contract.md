@@ -17,7 +17,7 @@ A driver for a system that's always running holds a connection to it, not a copy
 | call | when | must |
 | --- | --- | --- |
 | `describe() -> Unit` | when the instance starts | return `Unit(self.id, self.config["unit_type"])` |
-| `health() -> Health` | every minute, after each job, and before the unit is given jobs | say truthfully whether a job could run now: `Health(True)` or `Health(False, "why")`. Cheap, and it never starts or moves anything |
+| `health() -> Health` | every minute, after each job, and before the unit is given jobs | `Health(True)`: it can take a job now. `Health.busy("charging")` (optionally `until=`): it can't just now, for a reason of its own that passes (charging, homing, warming up, in use by hand); nothing is wrong, it's given no jobs meanwhile and is never taken out of service for it. `Health(False, "why")`: something is wrong; twice in a row and the unit is out of service until a person looks. Cheap, and it never starts or moves anything |
 | `run(inp, out, ctx) -> RunResult` | one job | do the job and return |
 | `stop() -> None` | from another thread, while `run()` is going, or when nothing is; maybe twice | end the job now and leave the system safe. Returns within 10 s; `run()` then returns too |
 | `check(inp) -> None` (optional) | before a job starts | raise `JobFault` for a request that can't be run. Nothing is started |

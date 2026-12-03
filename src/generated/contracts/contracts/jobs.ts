@@ -136,6 +136,11 @@ export const runnerUnit = z.object({
   /** whether it's healthy: false takes it offline until it says otherwise */
   ok: z.boolean().default(true),
   reason: z.string().max(500).optional(),
+  /**
+   * why it can't take a job just now, when nothing is wrong with it (charging, homing): it stays
+   * in service and is given nothing while it says so
+   */
+  busy: z.string().min(1).max(500).optional(),
 })
 
 /** Set a gate on a kind of unit (admins), or lift it (`on: null`). */
@@ -151,7 +156,11 @@ export const runnerHeld = z.object({ id: uuid, attempt: z.number().int().min(1) 
 export const runnerReport = z.object({
   id: uuid,
   attempt: z.number().int().min(1),
-  state: z.enum(["started", "ended"]),
+  /**
+   * `returned`: its site hands it back before anything of it started (its unit turned busy, was
+   * held or went out of service as it arrived). It waits again as it was: no retry is spent
+   */
+  state: z.enum(["started", "ended", "returned"]),
   /** when it happened; clamped to between its assignment and now */
   at: isoDate.optional(),
   outcome: z.enum(JOB_OUTCOMES).optional(),
