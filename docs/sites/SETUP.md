@@ -20,7 +20,7 @@ machine. This guide takes one site from nothing to running jobs, as an ordinary 
 | **Disk** | Room for result files: they stay on the machine, deleted oldest first past `[retention]`. |
 | **git** | If jobs fetch code to run (a `git: {url, commit}` prop): git on the machine and read-only access to those repositories. |
 | **An Onyx admin** | Someone with the admin role in the organization, to approve the site (step 4), and to load a pack if your drivers need types or metrics of their own outside a research run (step 1). |
-| **Drivers** | A driver for each kind of unit: a Python file you write for your hardware (step 7). Not needed to set the site up: every unit starts on the placeholder driver that ships with onyx-site, and shows in onyx-app from the start. |
+| **Drivers** | A driver for each kind of unit: a short Python class you write for your hardware, in a git repository (step 7). Not needed to set the site up: a driver is installed on a running site, and its units appear then. |
 
 ## The short way
 
@@ -144,8 +144,11 @@ The examples:
 | a subsystem on its own (an arm, a drivetrain) | `hardware_subsystem` | hardware |
 | a component on a bench (a motor, an encoder) | `hardware_component` | hardware |
 
-Those types come with onyx-app's built-in `hardware` pack, so every org has them. **Uncomment one**
-(its `[drivers.…]` and its `[unit_types.…]` block) and give the unit your own id:
+Those types come with onyx-app's built-in `hardware` pack, so every org has them.
+
+**You don't have to add a unit here.** A driver you write brings its own units when you install it
+(steps 7 to 9), with no edit to this file. Uncomment an example only to show a unit in onyx-app
+before its driver exists (its `[drivers.…]` and its `[unit_types.…]` block, with your own id):
 
 ```toml
 [drivers.robot]
@@ -161,28 +164,43 @@ fidelity = "hardware"                    # physical: reset before and after ever
 A unit type has one fidelity per site, so the real and the simulated robot can't both be
 `hardware_system` on one site: use your own pack's types for that (`<pack>.<name>`, step 1).
 
-- **Every unit starts on the placeholder** (`onyx_site.drivers.placeholder:Placeholder`), which
-  ships with onyx-site: you don't need a driver yet. Each unit shows in onyx-app as soon as the
-  site runs (step 6), offline with its `todo` as the reason, and gets no jobs. When its driver is
-  ready, you change `ref` (step 9) and it comes free by itself.
-- **Instances**: one per rig. Each gets `config` with its own entry over it as `self.config`, and
-  its `id` as `self.id`: yours to choose (`rig-1`, an asset tag…), and how onyx-app and your team
-  name the unit. Anything a rig needs of its own (its serial port, its IP address) goes in its
-  entry; what they all share goes in `config`.
+- **The placeholder** (`onyx_site.drivers.placeholder:Placeholder`) ships with onyx-site. Its
+  unit shows in onyx-app as soon as the site runs (step 6), offline with its `todo` as the
+  reason, and gets no jobs. When you install the unit's driver (step 9), take the placeholder's
+  blocks out of this file: a unit has one driver, and this file's wins.
 - **Files**: results stay on this machine. Anyone who opens a job in onyx-app downloads its
   files straight from here through a link that works for ten minutes, so `public_url` must be
   reachable from their browsers. It needs TLS; `insecure_http = true` is for development only.
 - **Policy** is the site's own and onyx-app can't loosen it: which unit types run here
   (`unit_types`), how long a run may take, and which repositories a job may fetch code from
-  (`[repos.…]`). A job it refuses ends `failed` / `refused` without starting.
+  (`onyx site repo add`, below). A job it refuses ends `failed` / `refused` without starting.
 
 The site file `onyx site init` writes is commented, and the onyx-site [README](https://pypi.org/project/onyx-site/) ("The site file") lists every section.
 
-### Giving the site read access to a repository
+### The repositories a site runs jobs from
 
-When jobs name a commit (a `git: {url, commit, ref}` prop, as research experiments do), the site
-fetches it itself, with a credential of its own that can only read. For a GitHub repository, a
-deploy key:
+A site runs a job's code only from a repository a person added to it. On the site, for each
+repository whose experiments it should run:
+
+```bash
+onyx site repo add https://github.com/you/project.git
+```
+
+- **The URL is the one jobs carry,** character for character (for a research run, its config's
+  `remote`).
+- **It checks the site can read the repository, shows it and asks.** Adding one is a person's:
+  it asks at a terminal, and `--yes` is theirs to type.
+- **A running site takes it up within seconds.** No site file edit and no restart.
+- **`onyx site repo list`** shows every repository the site runs jobs from, and who added each.
+  **`onyx site repo remove <name or URL>`** takes one off: its jobs are refused from then on.
+- **A job from any other repository is refused,** and the refusal names the command to add it.
+- **A personal site** (your own machine, your own runs) accepts any repository instead:
+  `any_repository = true` under `[policy]`, which `onyx site up` sets for it.
+
+### Giving the site read access to a private repository
+
+The site fetches a job's commit itself, with a credential of its own that can only read. For a
+GitHub repository, a deploy key:
 
 ```bash
 mkdir -p ~/.config/onyx-site/keys && chmod 700 ~/.config/onyx-site/keys
@@ -200,25 +218,26 @@ key, or every fetch fails. Take it from GitHub's API rather than a scan of the n
 gh api meta -q '.ssh_keys[]' | sed 's/^/github.com /' >> ~/.ssh/known_hosts
 ```
 
-Then name the repository in the site file, by the URL jobs will carry, character for character
-(for a research run, its config's `remote`):
+Then add the repository with its key:
 
-```toml
-[repos.project]
-url = "git@github.com:you/project.git"
-ssh_key = "keys/project_ro"               # relative to this file
+```bash
+onyx site repo add git@github.com:you/project.git --key ~/.config/onyx-site/keys/project_ro
 ```
 
-Check it as the site will fetch, and that it can't push:
+It fails, saying why, if the site can't read the repository with that key. To check the key
+can't push:
 
 ```bash
 export GIT_SSH_COMMAND="ssh -i ~/.config/onyx-site/keys/project_ro -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
-git ls-remote git@github.com:you/project.git main          # a commit: it can read
 git push git@github.com:you/project.git HEAD:refs/heads/x  # from any clone: refused, it can't write
 ```
 
-For an https URL, use `token_file` instead: a file holding a fine-grained token with read-only
+For an https URL, use `--token-file` instead: a file holding a fine-grained token with read-only
 access to that repository's contents.
+
+A driver installed from a private repository (step 9) uses the same key: add its repository
+first. A `[repos.<name>]` entry in the site file (`url`, `ssh_key` or `token_file`) is still
+read, and does the same.
 
 ### Gates, and who is responsible for safety
 
@@ -341,110 +360,44 @@ them); the one thing that listens is the file server.
 **Admin → Sites** shows the site online (it syncs every few seconds), its version, its units with
 their state (free, busy, held, offline) and where its file server is.
 
-Each unit is there already, **offline**, with its placeholder's reason: `waiting for its driver:
-the driver is being written`. It gets no jobs, and it isn't quarantined: a unit that has never
-been healthy stays offline and is checked every minute, so it comes free by itself once its
-driver's health passes. From here on, the site is done: what's left is one driver per kind of
-unit.
+A site with no units yet shows none: they appear when you install a driver (step 9). A unit on
+the placeholder is there already, **offline**, with its reason: `waiting for its driver: the
+driver is being written`. It gets no jobs, and it isn't quarantined.
 
 ## 7. Write your driver
 
-A driver is a Python file that tells onyx-site how to run a job on your rig. It lives next to the
-site file, in a `drivers` folder:
+A driver is a short Python class that tells the site how to run a job on your system. It lives
+in a folder of its own, in a git repository: the system's own repository where there is one.
+Start from the command that runs an experiment on the system by hand today:
 
-```
-~/.config/onyx-site/
-├── site.toml           the site file (step 3)
-├── drivers/
-│   └── motor_rig.py    your driver
-└── tls/
-    ├── cert.pem        the file server's certificate (step 3)
-    └── key.pem
+```bash
+cd ~/code/motor-rig                   # the system's repository
+onyx site driver new motor_rig --type bench.motor_rig --run "python3 run_step.py"
 ```
 
-Start from this one: it runs, and passes the check in step 8, before you've touched any
-hardware. Save it as `~/.config/onyx-site/drivers/motor_rig.py`, then replace the parts marked
-`HARDWARE` with calls to your rig.
+It writes `motor_rig/`, which runs as written:
 
-```python
-"""My motor rig: what onyx-site calls to run a job on it.
-
-Replace the parts marked HARDWARE with calls to your rig (serial, CAN, a vendor library…).
-"""
-
-import csv
-import json
-import threading
-from pathlib import Path
-
-from onyx_site import Driver, Health, RunContext, RunResult, Unit, UnitFault
-
-
-class MotorRig(Driver):
-    version = "1.0.0"
-
-    def __init__(self, config=None):
-        super().__init__(config)
-        self.stopping = threading.Event()  # HARDWARE: open the rig here, once
-
-    def describe(self) -> Unit:
-        # what this rig is: its id (from the site file) and its unit type (an asset type in the org)
-        return Unit(self.id, self.config["unit_type"])
-
-    def health(self) -> Health:
-        # HARDWARE: check the rig answers (open its port, read a status register…)
-        return Health(True)
-
-    def run(self, inp: Path, out: Path, ctx: RunContext) -> RunResult:
-        params = json.loads((inp / "params.json").read_text())  # the job's props
-        kp = float(params.get("kp", 1.0))
-        self.stopping.clear()
-        rows = []
-        t = 0.0
-        while t < 5.0 and not ctx.cancelled and not self.stopping.is_set():
-            # HARDWARE: send a command, read the sensor; raise UnitFault if the rig misbehaves
-            rpm = 1000 * (1 - 1 / (1 + kp * t))
-            rows.append((round(t, 2), round(rpm, 1)))
-            ctx.progress(rpm=rpm)
-            if ctx.wait(0.1):  # sleep, but wake at once on stop
-                break
-            t += 0.1
-        if not rows:
-            raise UnitFault("no_data", "the rig returned nothing")
-        with (out / "recording.csv").open("w", newline="") as f:  # every file in out/ is kept
-            csv.writer(f).writerows([("t", "rpm"), *rows])
-        final = rows[-1][1]
-        # metric names are the org pack's: <pack>.<key>
-        return RunResult(metrics={"bench.final_rpm": final}, conditions={"supply_v": 24.0})
-
-    def stop(self) -> None:
-        # HARDWARE: bring the rig to a safe stop; may be called at any time, even twice
-        self.stopping.set()
-
-    def reset(self) -> RunResult:
-        # HARDWARE: home the rig, before and after every run
-        return RunResult()
+```
+motor_rig/
+├── driver.toml         its name, its unit type, its units
+├── driver.py           the class, about twenty lines around your command
+├── guide.md            what a job can ask for and what comes back (you fill it in)
+└── jobs/               two sample jobs: short, and long (runs until stopped)
 ```
 
-What each part is for:
+- **`driver.py`** starts your command for each job, in the job's folder, with `ONYX_PARAMS` (the
+  job's settings, a JSON file) and `ONYX_OUT` (the folder whose files are kept) in its
+  environment. Its output is the job's log. Grow the class from there: a `health()` that asks
+  the rig, a `reset()` that homes it, a `stop()` that leaves it safe.
+- **`driver.toml`** lists the units, one entry per rig, each with what tells it apart (its
+  serial port, its address). Set `fidelity = "hardware"` for a real rig: it's then reset before
+  and after every job.
+- **Without `--run`** the driver runs a made-up job, so steps 8 and 9 work before any hardware
+  is connected.
+- **Outside a git repository,** `driver new` makes one for the driver: `~/onyx-drivers/motor_rig`.
 
-- **One instance per rig.** The site-runner runs one instance of the driver for each rig the site
-  file lists (step 3), each in its own process, and gives it only its own rig's jobs, one at a
-  time. So adding a rig is one line there. **`describe()`** says what its rig is.
-- **`run()`** runs one job on one rig. The job's settings (its props in onyx-app, such as `kp`)
-  are in `inp / "params.json"`. Every file it writes to `out` is kept and downloadable from
-  onyx-app, and the `metrics` it returns are recorded on the job, named as the org's pack names
-  them (step 1).
-- **Waiting:** use `ctx.wait(seconds)`, never `time.sleep`. It wakes the moment someone stops
-  the job.
-- **Problems:** raise `UnitFault("code", "what happened")` when the rig itself is at fault (it's
-  then held until someone looks at it), `JobFault` when the job asked for something wrong, and
-  `InfraFault` for anything else.
-- **`stop()`** must bring the rig to a safe stop quickly, at any time.
-- **`reset()`** homes the rig. It runs before and after every job.
-
-[DRIVERS.md](DRIVERS.md) has the full contract, and the onyx-site [README](https://pypi.org/project/onyx-site/) ("Writing a driver")
-how to write a driver in another language instead.
+[DRIVERS.md](DRIVERS.md) has the whole contract: every call, a job's folders, what stopping
+means, the faults.
 
 **Libraries your driver needs** (for example `pyserial` for a serial port) go into onyx-site's
 Python, not your own. Install onyx-site again with them:
@@ -453,37 +406,46 @@ Python, not your own. Install onyx-site again with them:
 uv tool install --force --with pyserial onyx-site
 ```
 
-## 8. Check the driver
+## 8. Try the driver
 
-Before your driver gets real jobs, run every call against it, including a stop in the middle of
-a run. The site file still points the units at the placeholder, so name the driver itself, from
-the folder it's in, with a unit's config. With the rig connected:
+From the driver's folder, as it is, with no site and nothing committed. With the rig connected:
 
 ```bash
-cd ~/.config/onyx-site/drivers
-onyx site conformance motor_rig:MotorRig --config '{"unit_type": "bench.motor_rig"}'
+cd motor_rig
+onyx site driver health                   # does it load and reach the rig? seconds, no job
+onyx site driver try                      # the short sample job: its log, its outcome, its files
+onyx site driver try long --stop-after 5  # stop a job partway, as a site does
 ```
 
-It should end with `conformance passed`. A `FAIL` line says which call misbehaved: fix the
-driver and run it again. `No module named 'motor_rig'` means you aren't in the driver's folder;
-`No module named 'serial'` means a library is missing (step 7). After step 9,
-`onyx site conformance motor_rig --from-site` checks it as the site file has it.
+Edit and `try` until a job runs and a stopped one leaves the rig safe: after `--stop-after`,
+look at the rig itself. `No module named 'serial'` means a library is missing (step 7).
 
-## 9. Switch the units to their driver
+## 9. Install it on the site
 
-In the site file, point the entry at the driver instead of the placeholder:
+Commit the driver, then have the site take it:
 
-```toml
-[drivers.motor_rig]
-python_path = ["drivers"]                 # the folder your driver is in (step 7)
-ref = "motor_rig:MotorRig"                # its file (without .py) : its class
-config = { unit_type = "bench.motor_rig" }
-instances = [{ id = "rig-1" }, { id = "rig-2" }]
+```bash
+git add -A && git commit -m "the motor_rig driver"
+onyx site driver install
 ```
 
-The running service sees the change and restarts those units' instances with the driver. Each
-unit comes free on its first health check that passes (within a minute), keeping its id, type and
-history. One whose driver's health fails says why, offline, and is still checked every minute.
+It shows what the driver is and asks. The running site starts it within seconds, and its units
+appear in onyx-app, free once their health passes. From another machine, push it and name the
+repository on the site instead:
+
+```bash
+onyx site driver install git@github.com:you/motor-rig.git --path motor_rig
+```
+
+**After a change:** commit it (and push it, where the site is another machine), then
+
+```bash
+onyx site driver update
+```
+
+The site takes the newest commit of the branch it follows. It ends the old driver, starts the
+new one and asks its health; a commit that doesn't start or isn't healthy is taken back, and
+`update` says why. A unit running a job switches when the job ends.
 
 Submit a test job for one of its unit types, from a script with an API key that has the `jobs`
 scope, or with onyx-app's CLI:
@@ -492,8 +454,8 @@ scope, or with onyx-app's CLI:
 onyx run --on bench.motor_rig --type bench.speed_test --name "first run" --prop kp=2.0 --wait
 ```
 
-It runs on a free unit; its item in onyx-app shows its status, the unit it ran on, its metrics
-and, under its files, the recording your driver wrote.
+It runs on a free unit; its item in onyx-app shows its status, the unit it ran on, which driver
+ran it (its version and commit) and, under its files, what your driver left.
 
 ## Day to day
 
@@ -501,6 +463,10 @@ and, under its files, the recording your driver wrote.
 |---|---|
 | Take a unit out of service (maintenance, a broken belt) | `onyx site hold --unit rig-1 --reason "belt"`, then `onyx site release --unit rig-1` |
 | Stop a job now, even with the network down | `onyx site stop --job <id>`: it's reported `cancelled` |
+| See which drivers it runs, and at which commit | `onyx site driver list` |
+| Take a driver's newest commit | `onyx site driver update` |
+| Go back to a commit of a driver it ran before | `onyx site driver use <name> <commit>` |
+| Run experiments from another repository | `onyx site repo add <url>` |
 | See what it's doing | `onyx site status`, and the service's log (`journalctl --user -u onyx-site`, or the log file on macOS) |
 | Replace its key now | `onyx site rotate` (the old key works ten more minutes) |
 | Retire it, or if the machine is compromised | **Revoke** on Admin → Sites: its keys stop at once |
@@ -527,10 +493,11 @@ there, since a physical rig may need looking at first.
 | The log says the key is no longer accepted | The site was revoked: enrol again |
 | "no local control socket: … path too long" in the log | The state folder's path is too long (step 2); the service still runs, but `hold`, `release` and `stop` can't reach it |
 | Jobs end `failed` / `invalid` with "refused its results" | A metric the driver reports isn't in the org's registry (step 1) |
-| Jobs end `failed` / `refused` | The site's policy refused them: a unit type it doesn't allow, or a repository it doesn't know |
+| Jobs end `failed` / `refused` | The site's policy refused them: a unit type it doesn't allow, or a repository that wasn't added (`onyx site repo add <url>`) |
 | A unit never gets jobs | Its unit type isn't an asset type in the org, or the unit is held, offline or quarantined (`onyx site status`) |
 | A driver can't open its device | The user lacks access to it (see the assumptions) |
-| You changed the driver and nothing's different | Restart the service (`systemctl --user restart onyx-site`); a change to the site file is picked up by itself |
+| You changed the driver and nothing's different | A site runs a driver as it's committed: commit the change (and push it), then `onyx site driver update` |
+| `update` says the site went back | The new commit didn't start or wasn't healthy, and it says why. Fix it, `onyx site driver try`, commit, `update` again |
 | Download links don't open | `public_url` isn't reachable from the browser, or its certificate isn't trusted |
 
 ## Trying it on a laptop

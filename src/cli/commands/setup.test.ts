@@ -35,6 +35,7 @@ describe("onyx setup", () => {
     const ALL = [
       "onyx",
       "onyx-research-setup",
+      "onyx-driver",
       "onyx-research-base",
       "onyx-research-varop",
       "onyx-research-worker",
