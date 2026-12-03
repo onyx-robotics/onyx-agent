@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { OnyxApiError, OnyxClient, uuidv7 } from "./index"
+import { OnyxApiError, OnyxClient, OnyxNetworkError, uuidv7 } from "./index"
 
 function fakeFetch(responses: (Response | Error)[]) {
   const calls: { url: string; init: RequestInit }[] = []
@@ -105,6 +105,58 @@ test("does not retry validation errors or semantic conflicts", async () => {
   const c2 = new OnyxClient({ baseUrl: "http://x", apiKey: "k", fetch: g.impl })
   await expect(c2.link({ rel: "part_of", src: uuidv7(), dst: uuidv7() })).rejects.toThrow("cycle")
   expect(g.calls.length).toBe(1)
+})
+
+test("a timeout says the server didn't answer, not that it couldn't be reached (#234)", async () => {
+  const timeout = () => new DOMException("The operation timed out.", "TimeoutError")
+  const f = fakeFetch([timeout(), timeout()])
+  const c = new OnyxClient({
+    baseUrl: "http://localhost:3000",
+    apiKey: "k",
+    fetch: f.impl,
+    maxRetries: 1,
+    sleep: async () => {},
+  })
+  const err = await c.related({ q: "x" }).catch((e) => e)
+  expect(err).toBeInstanceOf(OnyxNetworkError)
+  expect(err.timedOut).toBe(true)
+  expect(err.message).toBe(
+    "http://localhost:3000 didn't answer in 30 s (timed out: slow or stuck, not refused)"
+  )
+  // a connection that failed is still "couldn't reach"
+  const g = fakeFetch([new TypeError("fetch failed")])
+  const c2 = new OnyxClient({
+    baseUrl: "http://localhost:3000",
+    apiKey: "k",
+    fetch: g.impl,
+    maxRetries: 0,
+  })
+  const err2 = await c2.related({ q: "x" }).catch((e) => e)
+  expect(err2.timedOut).toBe(false)
+  expect(err2.message).toBe("couldn't reach http://localhost:3000: fetch failed")
+})
+
+test("a 503 naming the embed function reaches the caller as it is", async () => {
+  const body = {
+    error: {
+      code: "unavailable",
+      message:
+        "the embed function at http://127.0.0.1:54321/functions/v1/embed didn't answer in 10 s",
+      retryable: true,
+    },
+  }
+  const f = fakeFetch([fail(503, body), fail(503, body)])
+  const c = new OnyxClient({
+    baseUrl: "http://x",
+    apiKey: "k",
+    fetch: f.impl,
+    maxRetries: 1,
+    sleep: async () => {},
+  })
+  const err = await c.related({ q: "x" }).catch((e) => e)
+  expect(err).toBeInstanceOf(OnyxApiError)
+  expect(err.status).toBe(503)
+  expect(err.message).toContain("the embed function")
 })
 
 test("a batch that fits is one request (one transaction)", async () => {

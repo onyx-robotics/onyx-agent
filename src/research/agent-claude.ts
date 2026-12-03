@@ -13,8 +13,8 @@ export const claude: AgentCli = {
     const t = a.tools
     const argv = [
       "claude",
+      // the prompt comes on stdin (AgentTurn.stdin)
       "-p",
-      a.prompt,
       "--output-format",
       "json",
       ...(a.model ? ["--model", a.model] : []),
@@ -30,6 +30,7 @@ export const claude: AgentCli = {
     for (const d of a.addDirs ?? []) argv.push("--add-dir", d)
     return {
       argv,
+      stdin: a.prompt,
       result(out, err, exitCode) {
         try {
           const r = JSON.parse(out) as {

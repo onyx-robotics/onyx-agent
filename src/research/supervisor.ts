@@ -148,7 +148,7 @@ export async function setup(cfgPath: string) {
   const onyx = client(run.dir)
   await declareVocabulary(onyx, cfg, console.log)
   const repo = run.path("repo")
-  ensureClone(cfg.remote, repo)
+  ensureClone(cfg.remote, repo, cfg.baseBranch)
   writeShim(run)
 
   const me = await onyx.me()
@@ -493,17 +493,22 @@ export class Supervisor {
   private async closeQueue() {
     const b = this.run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }
     const queued = b.hypotheses.filter((h) => !this.state.workers[h.task]).map((h) => h.task)
-    if (queued.length) {
-      await this.onyx.cancelJobs(queued, "the run's time was up")
+    // only what the cancel ended: one a worker took meanwhile runs, and stays on the board
+    const cancelled = queued.length
+      ? (await this.onyx.cancelJobs(queued, "the run's time was up")).jobs
+          .filter((j) => j.state === "ended")
+          .map((j) => j.id)
+      : []
+    if (cancelled.length) {
       // off the board, so a resumed run proposes again rather than wait on them
-      const now = this.run.read<Board>("board.json") ?? b
-      this.run.write("board.json", {
-        ...now,
-        hypotheses: now.hypotheses.filter((h) => !queued.includes(h.task)),
-      })
+      this.run.update<Board>("board.json", (now) => ({
+        ...(now ?? b),
+        hypotheses: (now ?? b).hypotheses.filter((h) => !cancelled.includes(h.task)),
+      }))
     }
+    const kept = queued.length - cancelled.length
     this.log(
-      `proposing is over: ${queued.length} queued hypotheses cancelled; letting what's running finish`
+      `proposing is over: ${cancelled.length} queued hypotheses cancelled${kept ? ` (${kept} more had already been taken, and run)` : ""}; letting what's running finish`
     )
   }
 
@@ -591,7 +596,11 @@ export class Supervisor {
             queued.map((w) => w.turnJob!),
             "the run is over"
           )
-          .then(() => {
+          .then((res) => {
+            const cancelled = res.jobs.filter((j) => j.state === "ended").length
+            this.log(
+              `the run is over: ${cancelled} of ${queued.length} queued later turns cancelled`
+            )
             // a resume (onyx research run --minutes) sends each again, as a new job
             for (const w of queued) {
               w.turnJob = null
@@ -660,7 +669,7 @@ export class Supervisor {
     const task = a.id
     const hypothesis = String(a.props.hypothesis)
     const h = (await this.onyx.getEntity(hypothesis)) as { name?: string; summary?: string | null }
-    ensureClone(this.cfg.remote, this.repo)
+    ensureClone(this.cfg.remote, this.repo, this.cfg.baseBranch)
     let baseCommit: string
     try {
       baseCommit = resolveCommit(this.repo, String(a.props.base_commit ?? this.cfg.baseBranch))

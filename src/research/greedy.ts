@@ -41,7 +41,7 @@ export async function runGreedy(cfgPath: string, argv: string[]) {
   const dir = run.path("greedy")
   mkdirSync(dir, { recursive: true })
   const repo = run.path("repo")
-  ensureClone(cfg.remote, repo)
+  ensureClone(cfg.remote, repo, cfg.baseBranch)
   const base = resolveCommit(repo, cfg.baseBranch)
   const worktree = join(dir, "work")
   const branch = `greedy/${Date.now()}`
