@@ -104,6 +104,11 @@ export const researchConfig = z.object({
   experimentsPerTask: z.number().int().min(1).max(20).default(10),
   /** stop proposing after this long; what's running is let finish */
   minutes: z.number().min(1).max(10_080).default(30),
+  /**
+   * the user's standing direction for how the var-op plans the run (how wide to search, what to
+   * favour), shown at every wake. A steer (`onyx research steer`) is shown at one wake only
+   */
+  guidance: z.string().max(8000).default(""),
 })
 export type ResearchConfig = z.infer<typeof researchConfig>
 

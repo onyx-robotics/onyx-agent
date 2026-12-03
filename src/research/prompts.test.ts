@@ -53,6 +53,12 @@ test("each role is told its skill, and the base agent the run's brief with every
   // the limit as it is now, which may have changed since the brief
   expect(worker).toContain("`t.bench` 60 s")
   expect(varopPrompt("the board")).toContain("# Working as the var-op")
+  expect(varopPrompt("the board")).not.toContain("# The user's guidance")
+  // the user's standing guidance, at every wake, before what the wake shows
+  const guided = varopPrompt("the board", "Keep at least 8 tracks open.\n")
+  expect(guided).toContain("# The user's guidance for this run")
+  expect(guided).toContain("Keep at least 8 tracks open.")
+  expect(guided.indexOf("Keep at least 8")).toBeLessThan(guided.indexOf("# This wake"))
   // the front matter names a skill to Claude Code; agents get only its instructions
   for (const p of [base, worker]) expect(p).not.toContain("description: How to work")
 })

@@ -85,12 +85,15 @@ ${skillBody(BASE_SKILL)}
 ${runBrief(c)}`
 }
 
-/** The var-op's wake: a fresh fork of the base agent, told its role and what the wake shows it. */
-export function varopPrompt(wake: string): string {
+/**
+ * The var-op's wake: a fresh fork of the base agent, told its role, the user's standing guidance
+ * (the config's, read at every wake, so it holds for the whole run) and what the wake shows it.
+ */
+export function varopPrompt(wake: string, guidance = ""): string {
   return `You are now the variational operator of this run. The run's brief is above, in the base agent's first message. How to work:
 
 ${skillBody(VAROP_SKILL)}
-
+${guidance.trim() ? `\n# The user's guidance for this run\n\nIt holds at every wake, and where it differs from the above, it wins.\n\n${guidance.trim()}\n` : ""}
 # This wake
 
 ${wake}`

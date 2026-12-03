@@ -1297,7 +1297,7 @@ export class Supervisor {
     )
     const r = await runAgent({
       agent: this.cfg.agent,
-      prompt: varopPrompt(parts.join("\n\n")),
+      prompt: varopPrompt(parts.join("\n\n"), this.cfg.guidance),
       model: modelFor(this.cfg, "varop"),
       cwd: this.repo,
       env: agentEnv(this.run, this.cfg, v.agent),
