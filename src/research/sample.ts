@@ -222,6 +222,10 @@ export async function score(cfgPath: string, argv: string[]): Promise<number> {
   })
   const cfg = loadConfig(cfgPath)
   const ep = endpointOf(cfg, o.endpoint)
+  if (!ep.scorer.trim())
+    throw new Error(
+      `${ep.type} has no scorer yet: name its command as "scorer" in ${cfgPath}, then commit and push`
+    )
   let sampled: string | null = null
   try {
     const said = JSON.parse(readFileSync(sampleJob(cfg, ep), "utf8")) as { job?: unknown }

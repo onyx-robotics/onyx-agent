@@ -48,6 +48,10 @@ export function gateText(gates: UnitGate[], type: string): string {
     : ""
 }
 
+/** What an endpoint without a scorer means for whoever sends it experiments. */
+const UNSCORED =
+  " **Not scored:** this endpoint has no scorer. An experiment here comes back with what its run left and no metrics: information to read, not a result to compare by a metric."
+
 /** The run's brief: the facts every agent of the run works from. */
 export function runBrief(c: LoadedConfig, gates: UnitGate[] = []): string {
   const metrics = c.metrics.map(
@@ -56,7 +60,7 @@ export function runBrief(c: LoadedConfig, gates: UnitGate[] = []): string {
   )
   const endpoints = c.endpoints.map(
     (e) =>
-      `- \`${e.type}\`: ${e.label}. Runs ${e.capacity} at a time${e.site ? ", on a site" : ""}. Time limit per experiment: ${e.timeoutS} s, a hard cutoff (it can change during the run: you'll be told).${gateText(gates, e.type)}\n\n<guide endpoint="${e.type}" path="${e.guide}">\n${guide(c, e.guide)}\n</guide>`
+      `- \`${e.type}\`: ${e.label}. Runs ${e.capacity} at a time${e.site ? ", on a site" : ""}. Time limit per experiment: ${e.timeoutS} s, a hard cutoff (it can change during the run: you'll be told).${e.scorer.trim() ? "" : UNSCORED}${gateText(gates, e.type)}\n\n<guide endpoint="${e.type}" path="${e.guide}">\n${guide(c, e.guide)}\n</guide>`
   )
   return `# The run's brief
 

@@ -17,7 +17,7 @@ import { changedPaths, commitAndPush, measurementOf } from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
-import { experimentJobs, gateScoring } from "./stages"
+import { experimentJobs, gateScoring, scored } from "./stages"
 import { runFromEnv, type ExperimentResult, type RunDir } from "./state"
 
 export interface Board {
@@ -569,8 +569,8 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         if (x.phase !== "done")
           for (const p of e.run.read<string[]>(`workers/${x.task}/pending.json`) ?? [])
             if (!s.results[p]) inFlight++
-      // what the experiment is made of (stages.ts): its run, its scoring by the endpoint's
-      // scorer. An endpoint
+      // what the experiment is made of (stages.ts): its run, then its scoring by the endpoint's
+      // scorer when it has one. An endpoint
       // with a run command runs on this machine's site's compute, which reads the command from
       // the commit; a site's endpoint, on a unit of its own type
       const spec = {
@@ -598,7 +598,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       // a gate on the endpoint's kind of unit: the app put the run behind a run of this commit on
       // the gate's kind. That run is scored too, when this campaign has an endpoint for it
       const gate = sent.jobs.find((j) => j.gate)?.gate
-      const simEp = gate && e.cfg.endpoints.find((x) => x.type === gate.on)
+      const simEp = gate && e.cfg.endpoints.find((x) => x.type === gate.on && scored(x))
       let simScored = false
       if (gate && simEp) {
         const scoring = gateScoring(spec, simEp, gate.run)
@@ -614,7 +614,10 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const gated = gate
         ? ` ${ep.type} is gated: this commit first runs on ${gate.on}${gate.description ? ` (${gate.description})` : ""}. If that run fails, for example because it was stopped at a limit, this experiment will NOT run on ${ep.type} at all: you'll be told why, with the ${gate.on} run's files.${simScored ? ` The ${gate.on} run is scored too, and you'll get its metrics with the result.` : ""}`
         : ""
-      return `experiment ${id} queued on ${ep.type} (then scored) at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s.${gated} End your turn now: you'll be resumed with its result.`
+      const judged = scored(ep)
+        ? "(then scored)"
+        : `(not scored: ${ep.type} has no scorer, so it comes back with its files and no metrics, as information)`
+      return `experiment ${id} queued on ${ep.type} ${judged} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s.${gated} End your turn now: you'll be resumed with its result.`
     },
   },
 

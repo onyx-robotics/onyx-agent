@@ -1026,7 +1026,12 @@ export class Supervisor {
     const run = about.length
       ? `\nAbout the run${r.ran?.staged && Object.keys(r.ran.numbers).length ? ", from its driver" : ""} (information, not its metrics): ${about.join(", ")}.`
       : ""
-    const staged = r.ran?.staged ? ` They are the run's record; score/ holds its scoring's.` : ""
+    const staged =
+      r.ran?.staged && !r.unscored ? ` They are the run's record; score/ holds its scoring's.` : ""
+    const notScored =
+      r.unscored && r.outcome === "succeeded"
+        ? `; not scored (${r.endpoint} has no scorer): it has no metrics, and what it left is information`
+        : ""
     // the run that came first, on the kind of unit its endpoint is gated on
     const simMetrics = Object.entries(r.sim?.metrics ?? {})
       .map(([k, v]) => `${k}=${v}`)
@@ -1034,7 +1039,7 @@ export class Supervisor {
     const sim = r.sim
       ? `\nOn ${r.sim.on} first (${r.endpoint} is gated on it): ${r.sim.outcome}${simMetrics ? `; ${simMetrics}` : ""}. What it left there is in gate/${simMetrics ? ", its scoring's in gate/score/" : ""}.`
       : ""
-    return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : ""}.${run}${sim}${files}${files && staged}\nLog (its end):\n${r.logTail}`
+    return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : notScored}.${run}${sim}${files}${files && staged}\nLog (its end):\n${r.logTail}`
   }
 
   // ------------------------------------------------------------ endpoints
@@ -1097,7 +1102,9 @@ export class Supervisor {
     const here = local(listed)
     // a site's files are listed as soon as it ends, but its metrics only once the fold records
     // them: a success without metrics waits for them (a driver that sends none waits it out)
-    if (ok && !Object.keys(metrics).length && looks < SITE_METRIC_LOOKS) return
+    // (one that isn't scored has none to wait for: its endpoint has no scorer, stages.ts)
+    const unscored = props.stage === "run"
+    if (ok && !unscored && !Object.keys(metrics).length && looks < SITE_METRIC_LOOKS) return
     const why = ok ? "" : `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
     const filesDir = join(this.experimentsDir(task), short(id))
     const into = async (job: string, l: JobFiles | null, sub: string) => {
@@ -1113,7 +1120,9 @@ export class Supervisor {
     // its run's kind of unit may be gated (docs/jobs.md, "Gates"): the app then put the run
     // behind a run of the same commit on the gate's kind, and says which on the run. That run's
     // scoring, when the campaign has that endpoint, is this run's own job (tools.ts)
-    const gate = run ? await this.gateOf(run).catch(() => null) : null
+    // (an experiment that isn't scored is its own run)
+    const ranAs = run ?? (unscored ? id : null)
+    const gate = ranAs ? await this.gateOf(ranAs).catch(() => null) : null
     const simScoring = gate
       ? (this.run.read<Record<string, string>>(`workers/${task}/sims.json`)?.[id] ?? null)
       : null
@@ -1144,7 +1153,7 @@ export class Supervisor {
       : [run ? `score/${SITE_LOG}` : SITE_LOG]
     const logAt = logs.find((f) => files.includes(f))
     const log = logAt ? readFileSync(join(filesDir, logAt), "utf8") : ""
-    const ran = runFacts(join(filesDir, RUN_FILE), run !== null)
+    const ran = runFacts(join(filesDir, RUN_FILE), ranAs !== null)
     const tail =
       gateLine + (typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log)
     this.state.results[id] = {
@@ -1160,6 +1169,7 @@ export class Supervisor {
       logTail: (why ? `${why}\n` : "") + tail.slice(-LOG_TAIL),
       ...(ran ? { ran } : {}),
       ...(sim ? { sim } : {}),
+      ...(unscored ? { unscored: true } : {}),
       filesDir,
       files,
       endedAt: Date.now(),

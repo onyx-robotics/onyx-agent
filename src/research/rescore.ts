@@ -13,7 +13,7 @@ import { ensureClone, measurementOf, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
 import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
 import { COMPUTE, ensureSite } from "./site"
-import type { StageJob } from "./stages"
+import { scored, type StageJob } from "./stages"
 import type { ExperimentResult, RunState } from "./state"
 import { runDirFor, slug } from "./supervisor"
 
@@ -37,11 +37,15 @@ export function rescoreJob(
   cfg: Pick<LoadedConfig, "endpoints" | "remote">,
   limits: Record<string, number>
 ): StageJob | string {
-  const run = x.props.run
+  // the job that left the record: its run, or itself when it wasn't scored (stages.ts)
+  const unscored = x.props.stage === "run"
+  const run = unscored ? x.id : x.props.run
   if (typeof run !== "string") return "it has no record: its endpoint judged itself"
   const ep = cfg.endpoints.find((e) => e.type === x.props.endpoint)
   if (!ep) return `${String(x.props.endpoint)} isn't in the config now`
-  if (x.props.measurement === to.measurement) return "already judged by this measurement"
+  if (!scored(ep)) return `${ep.type} has no scorer`
+  if (!unscored && x.props.measurement === to.measurement)
+    return "already judged by this measurement"
   const { git: _, record: __, scorer: ___, rescores: ____, ...kept } = x.props
   return {
     id: to.id,

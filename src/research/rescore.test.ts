@@ -63,6 +63,22 @@ test("a record is scored again by the measurement as it is now, as a new experim
   expect(typeof again !== "string" && again.props.rescores).toBe("exp")
 })
 
+test("an experiment that wasn't scored is scored from its own record, once its endpoint has a scorer", () => {
+  const props = { git_sha: "c0ffee", endpoint: "arm.sim", stage: "run", measurement: "m2" }
+  const job = rescoreJob({ id: "exp", name: "n", props }, to, cfg, {})
+  expect(typeof job !== "string" && job.props).toMatchObject({
+    stage: "score",
+    run: "exp",
+    record: { job: "exp" },
+    rescores: "exp",
+  })
+  const bare = researchConfig.parse({
+    ...cfg,
+    endpoints: [{ type: "arm.sim", label: "l", guide: "g.md", site: true }],
+  })
+  expect(rescoreJob({ id: "exp", name: "n", props }, to, bare, {})).toContain("no scorer")
+})
+
 test("what can't be scored again says why", () => {
   const no = (props: Record<string, unknown>) =>
     rescoreJob({ id: "exp", name: "n", props }, to, cfg, {})

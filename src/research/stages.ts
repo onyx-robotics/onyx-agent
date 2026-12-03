@@ -6,6 +6,8 @@
  * - an experiment is run, then judged: the run is a plain job that leaves a record, and the
  *   experiment itself is the scoring of that record by its endpoint's `scorer`, on compute,
  *   after it. A run never judges itself;
+ * - on an endpoint with no scorer, the experiment is its run alone: it leaves a record and has no
+ *   metrics. Information, which can be scored later (rescore.ts);
  * - a gate isn't made here: where the run's kind of unit is gated, the app puts the run behind
  *   a run of the same commit on the gate's kind when it's submitted (docs/jobs.md, "Gates"), and
  *   says so in its answer. That run is scored like any other on its endpoint, when the campaign
@@ -57,6 +59,9 @@ export interface ExperimentSpec {
 /** where an endpoint's experiment runs: a site's unit of its own type, else this machine's compute */
 const unitOf = (ep: Endpoint) => (ep.site ? ep.type : COMPUTE)
 
+/** Whether an endpoint's experiments are scored: it names a scorer. */
+export const scored = (ep: Endpoint) => ep.scorer.trim() !== ""
+
 /** The jobs of an experiment, in the order they run. The last one is the experiment. */
 export function experimentJobs(x: ExperimentSpec): StageJob[] {
   return stages(x, x.endpoint, x.id, undefined, x.name, {})
@@ -85,6 +90,19 @@ function stages(
   // what a site fetches; the ref for remotes that refuse fetching by sha
   const git = (commit: string) => ({ url: x.remote, commit, ref: x.branch })
   const experiment = { type: "experiment", summary: x.summary, links: x.links }
+  // no scorer: the experiment is the run itself, with a record and no metrics
+  if (!scored(ep))
+    return [
+      {
+        ...shared,
+        ...experiment,
+        id,
+        on: unitOf(ep),
+        ...(after ? { after } : {}),
+        name,
+        props: { ...props, stage: "run", git: git(x.commit) },
+      },
+    ]
   const run = x.newId()
   return [
     {

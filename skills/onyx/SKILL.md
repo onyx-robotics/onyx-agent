@@ -51,6 +51,8 @@ onyx archive <item>                        # nothing is deleted; it stays in his
 
 `onyx run --on <unit type> --name "<what>" [--prop k=v]... [--wait]` queues work for a unit (a GPU, a bench, a robot); `--wait` follows it and exits 9 if it didn't succeed. `onyx jobs`, `onyx jobs get <id>`, `onyx jobs wait <id>`, `onyx jobs cancel <id>`.
 
+A kind of unit can be **gated**: every job for it first runs on another kind (hardware, after its simulator) and goes no further if that run fails. `onyx run` says so when it queues one, with the id of the run that goes first; `onyx units gates` lists the gates. Setting or lifting one (`onyx units gate <type> --on <type>`, `--off`) is an admin's.
+
 ## Research runs
 
 `onyx research` runs agents on the user's machine that improve a repository against its metrics: a base agent studies the code, a variational operator proposes hypotheses, workers test them on the project's endpoints, and what they learn goes into the graph. It needs `onyx login`, a signed-in `claude` or `codex` (the config's `agent`), and `onyx/research.json` in the repository (`onyx research help`, and the package's README for its fields).
@@ -61,8 +63,10 @@ onyx research run onyx/research.json      # until the config's minutes are up
 onyx research steer onyx/research.json "<a note for the var-op>"
 ```
 
+Before a run, an endpoint and its scorer are tested through the app: `onyx research sample <config> --endpoint <type>` runs the endpoint once and keeps what it left, and `onyx research score <config> --endpoint <type>` runs the pushed scorer on that record, on the site (the `onyx-research-setup` skill has the steps).
+
 A run lasts as long as its config says and spends the user's coding-agent usage: confirm with the user before you start one, and start `run` in the background or in their terminal. Its state is in `.onyx-research/` in the repository. If you are one of a run's agents, your prompt names the `onyx research` commands you use.
 
 ## Ask first
 
-Admin commands (`onyx registry apply`, `onyx units hold`) change the whole org: run them only when the user asks. Signing in, and anything with a token, is the user's to do.
+Admin commands (`onyx registry apply`, `onyx units hold`, `onyx units gate`) change the whole org: run them only when the user asks. Signing in, and anything with a token, is the user's to do.

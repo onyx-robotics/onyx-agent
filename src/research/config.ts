@@ -30,11 +30,13 @@ const endpoint = z.object({
   /** `run`, as older configs call it */
   driver: z.string().default(""),
   /**
-   * what turns an experiment's record into metrics, which every endpoint has (a run never judges
-   * itself, whether a command or a site's driver runs it): a command, run as a job of its own after the
-   * run (docs/stages.md), in a checkout of the commit the measurement is taken from (never the
+   * what turns an experiment's record into metrics (a run never judges itself, whether a command
+   * or a site's driver runs it): a command, run as a job of its own after the run
+   * (docs/stages.md), in a checkout of the commit the measurement is taken from (never the
    * experiment's own change). The record, everything the run left, is in `$ONYX_RECORD`; a last
-   * line `METRICS {json}` carries the metrics. A record can be scored again later, by a newer one
+   * line `METRICS {json}` carries the metrics. A record can be scored again later, by a newer one.
+   * Optional: an endpoint without one runs experiments that aren't scored. They come back with
+   * their record and no metrics, as information, and can be scored once it has one (rescore)
    */
   scorer: z.string().default(""),
   /**
@@ -96,10 +98,6 @@ export const researchConfig = z.object({
     .array(endpointRead)
     .min(1)
     .refine((eps) => eps.every((e) => e.site || e.run), "an endpoint needs a run command, or site")
-    .refine(
-      (eps) => eps.every((e) => e.scorer.trim()),
-      "an endpoint needs a scorer: the command that turns what its run left ($ONYX_RECORD) into the metrics. A run never judges itself"
-    )
     .refine(
       (eps) => eps.every((e) => e.gate === undefined),
       "an endpoint's gate isn't set in the campaign's config: an admin sets it on the kind of unit (onyx units gate), and the app applies it to every job"

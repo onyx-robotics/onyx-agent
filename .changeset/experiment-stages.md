@@ -2,7 +2,7 @@
 "@onyx-robotics/agent": minor
 ---
 
-**Breaking:** a run never judges itself. Every endpoint in `onyx/research.json` needs a `scorer`: the command that turns what its run left (`$ONYX_RECORD`) into the metrics, as a job of its own after the run. A config without one is refused, and a `METRICS` line printed by a `run` command, or numbers reported by a site's driver, are no longer the experiment's metrics. To move a config over, have `run` write what it measured to `$ONYX_OUT` and print the `METRICS` line from the scorer.
+**Breaking:** a run never judges itself. An experiment gets metrics only from its endpoint's `scorer` in `onyx/research.json`: the command that turns what its run left (`$ONYX_RECORD`) into the metrics, as a job of its own after the run. An endpoint without one runs experiments that aren't scored (a record and no metrics, as information), and a `METRICS` line printed by a `run` command, or numbers reported by a site's driver, are no longer the experiment's metrics. To move a config over, have `run` write what it measured to `$ONYX_OUT` and print the `METRICS` line from the scorer.
 
 An experiment has stages: its run, then its scoring.
 

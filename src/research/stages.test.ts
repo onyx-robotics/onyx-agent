@@ -31,14 +31,22 @@ function jobsOf(endpoints: Record<string, unknown>[], type: string) {
   })
 }
 
-test("a run never judges itself: an endpoint without a scorer is refused, whoever runs it", () => {
-  for (const ep of [
-    { type: "bench.cpu", run: "python bench.py" },
-    { type: "arm.sim", site: true },
+test("an endpoint without a scorer isn't scored: its experiment is its run alone, with no metrics", () => {
+  for (const [ep, on] of [
+    [{ type: "bench.cpu", run: "python bench.py" }, "onyx.compute"],
+    [{ type: "arm.sim", site: true }, "arm.sim"],
     // its earlier name isn't read
-    { type: "bench.cpu", run: "python bench.py", score: "python judge.py" },
-  ])
-    expect(() => config([ep])).toThrow("an endpoint needs a scorer")
+    [{ type: "bench.cpu", run: "python bench.py", score: "python judge.py" }, "onyx.compute"],
+  ] as const) {
+    const [exp, ...rest] = jobsOf([ep], ep.type)
+    expect(rest).toEqual([])
+    // one job: the experiment, at the commit under test, as a run (which reports no metrics)
+    expect(exp).toMatchObject({ id: "exp", type: "experiment", on })
+    expect(exp!.after).toBeUndefined()
+    expect(exp!.props).toMatchObject({ stage: "run", git: { commit: "c0ffee" } })
+    expect(exp!.props.record).toBeUndefined()
+    expect(exp!.links).toEqual([{ rel: "tests", dst: "hyp" }])
+  }
 })
 
 test("an experiment is run, then judged: the experiment is the scoring of the run's record", () => {
