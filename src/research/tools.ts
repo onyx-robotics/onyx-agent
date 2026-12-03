@@ -173,7 +173,7 @@ export function boardText(run: RunDir, cfg: LoadedConfig): string {
   const free = Math.max(0, cfg.workers - inSlots - backInLine - queuedNew)
   lines.push(`Time limit per experiment (a hard cutoff): ${limitsText(timeLimits(run, cfg))}.`)
   lines.push(
-    `${left} minutes of proposing left. ${cfg.workers} worker slots: ${inSlots} running a turn now, ${backInLine} workers back in line for one, ${queuedNew} new hypotheses queued; ${waiting} workers waiting on experiments hold no slot.${free ? ` ${free} slots will sit idle: queue at least ${free} more hypotheses.` : ""}`
+    `${left} minutes of proposing left. ${cfg.workers} worker slots: ${inSlots} running a turn now, ${backInLine} workers back in line for one, ${queuedNew} new hypotheses queued; ${waiting} workers waiting on experiments hold no slot. Slots start no turn while experiments in flight reach ${cfg.experimentBacklog * cfg.endpoints.reduce((n, e) => n + e.capacity, 0)} (${cfg.experimentBacklog}x the endpoints' capacity).${free ? ` ${free} slots will sit idle: queue at least ${free} more hypotheses.` : ""}`
   )
   const taskState = (task: string) => {
     const w = s.workers[task]

@@ -98,6 +98,12 @@ export const researchConfig = z.object({
     .default({}),
   workers: z.number().int().min(1).max(64).default(2),
   /**
+   * Backpressure: past this many times the endpoints' total capacity in experiments queued or
+   * running, worker slots start no turn until some end. Higher keeps endpoints fed (a queue of
+   * experiments always waiting) at the cost of a longer wait for each; lower keeps results fresh
+   */
+  experimentBacklog: z.number().min(1).max(20).default(2),
+  /**
    * A safety ceiling on the experiments one worker runs for its hypothesis, not a budget: a worker
    * keeps going until it has a proper insight (the hypothesis answered), and stops there.
    */
