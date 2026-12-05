@@ -8,16 +8,20 @@
  * A turn whose JSON shows a command ran, or a file changed, that the gate never let through
  * failed: Codex didn't run the hook, and the turn's work isn't trusted.
  */
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 
 import type { AgentCli, AgentRun } from "./agents"
-import { gateDenied, turnGate } from "./gate"
+import { gateFiles, type GateRules } from "./gate"
+import { selfCommand, shellQuote } from "./self"
 
 /** a TOML string, for a `-c key=value` override */
 const toml = (s: string) => JSON.stringify(s)
 
 /** an agent that edits files: a worker, which commits its edits too */
 const edits = (a: AgentRun) => a.tools.allow.includes("Edit")
+
+/** where an agent edits files, as Claude Code's are let: where it works, and the directories it's given */
+const editDirs = (a: AgentRun) => [a.cwd, ...(a.addDirs ?? [])]
 
 /**
  * The `-c` overrides for a turn: no approvals asked, its sandbox, its gate, no web search.
@@ -27,8 +31,9 @@ const edits = (a: AgentRun) => a.tools.allow.includes("Edit")
  * it to the same rules regardless (only its commands run, edits only where it works and in the directories it's given), as a
  * Claude Code worker's rules do.
  */
-function overrides(a: AgentRun, gate: string): string[] {
+function overrides(a: AgentRun, rulesPath: string): string[] {
   const noTools = !a.tools.tools.length
+  const gate = [...selfCommand(), "research", "gate", rulesPath].map(shellQuote).join(" ")
   // its shell's onyx research writes the run's state
   const writable = [
     ...(a.addDirs ?? []),
@@ -58,8 +63,7 @@ function overrides(a: AgentRun, gate: string): string[] {
 export const READ_NOTE =
   "You read files with your shell: commands that only read (`cat`, `head`, `tail`, `nl`, " +
   "`sed -n '<from>,<to>p' <file>`, `rg`, `grep`, `find` without `-exec` or `-delete`, `ls`, `wc`) " +
-  "are allowed besides the commands named below, on files in your working directory and the " +
-  "directories you're given, and nowhere else. Any other command that writes or runs a program is refused."
+  "are allowed besides the commands named below. Any other command that writes or runs a program is refused."
 
 /**
  * A worker edits with apply_patch, and its gate lets a patch through only where it edits: told
@@ -83,7 +87,12 @@ export const codex: AgentCli = {
   models: {},
   turn(a) {
     // the turn's rules, beside its log, and what its gate saw: from this turn only
-    const { files, hook } = turnGate(a)
+    const rulesPath = `${a.log}.gate.json`
+    const files = gateFiles(rulesPath)
+    const rules: GateRules = { ...a.tools, ...(edits(a) ? { writable: editDirs(a) } : {}) }
+    writeFileSync(rulesPath, JSON.stringify(rules))
+    rmSync(files.denied, { force: true })
+    rmSync(files.allowed, { force: true })
 
     const argv = [
       "codex",
@@ -92,9 +101,7 @@ export const codex: AgentCli = {
       // onyx wrote the hook: Codex needn't ask anyone to trust it
       "--dangerously-bypass-hook-trust",
       "--skip-git-repo-check",
-      // no execpolicy rules of the user's or the project's: the gate decides what runs
-      "--ignore-rules",
-      ...overrides(a, hook),
+      ...overrides(a, rulesPath),
       ...(a.model ? ["-m", a.model] : []),
       ...(a.tools.tools.length ? [] : ["--disable", "shell_tool", "--disable", "unified_exec"]),
     ]
@@ -122,7 +129,13 @@ export const codex: AgentCli = {
           (e) => e.type === "item.completed" && e.item?.type === "agent_message"
         )
         const failed = events.find((e) => e.type === "turn.failed")
-        const denied = gateDenied(files)
+        const denied = existsSync(files.denied)
+          ? readFileSync(files.denied, "utf8")
+              .split("\n")
+              .filter(Boolean)
+              .map((l) => (JSON.parse(l) as { command?: string | null }).command)
+              .filter((c): c is string => typeof c === "string")
+          : []
         const allowed = existsSync(files.allowed)
           ? readFileSync(files.allowed, "utf8").split("\n").filter(Boolean).length
           : 0

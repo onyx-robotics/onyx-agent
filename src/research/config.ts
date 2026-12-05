@@ -97,19 +97,8 @@ export const researchConfig = z.object({
     })
     .default({}),
   workers: z.number().int().min(1).max(64).default(2),
-  /**
-   * Backpressure: past this many times the endpoints' total capacity in experiments queued or
-   * running, worker slots start no turn until some end. Higher keeps endpoints fed (a queue of
-   * experiments always waiting) at the cost of a longer wait for each; lower keeps results fresh
-   */
-  experimentBacklog: z.number().min(1).max(20).default(2),
   /** stop proposing after this long; what's running is let finish */
   minutes: z.number().min(1).max(10_080).default(30),
-  /**
-   * the user's standing direction for how the var-op plans the run (how wide to search, what to
-   * favour), shown at every wake. A steer (`onyx research steer`) is shown at one wake only
-   */
-  guidance: z.string().max(8000).default(""),
 })
 export type ResearchConfig = z.infer<typeof researchConfig>
 

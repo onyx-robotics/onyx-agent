@@ -12,7 +12,6 @@ import { join } from "node:path"
 import { SKILLS } from "../skills"
 
 import type { LoadedConfig } from "./config"
-import { git } from "./git"
 import { limitsText } from "./limits"
 
 const BASE_SKILL = SKILLS["onyx-research-base/SKILL.md"]!
@@ -30,22 +29,11 @@ export function skillBody(md: string): string {
     .trim()
 }
 
-/**
- * An endpoint's guide: its path is the config root's, or the repository's (a config nested in a
- * repository, like the editable and measurement paths, which are the repository's).
- */
 function guide(c: LoadedConfig, path: string): string {
-  let top: string | undefined
-  try {
-    top = git(c.root, "rev-parse", "--show-toplevel")
-  } catch {
-    top = undefined // not in a repository
-  }
-  for (const base of [c.root, top]) {
-    const p = base && join(base, path)
-    if (p && existsSync(p)) return readFileSync(p, "utf8").replace(/\r\n/g, "\n").trim()
-  }
-  return `(no guide at ${path})`
+  const p = join(c.root, path)
+  return existsSync(p)
+    ? readFileSync(p, "utf8").replace(/\r\n/g, "\n").trim()
+    : `(no guide at ${path})`
 }
 
 /** The run's brief: the facts every agent of the run works from. */
@@ -85,15 +73,12 @@ ${skillBody(BASE_SKILL)}
 ${runBrief(c)}`
 }
 
-/**
- * The var-op's wake: a fresh fork of the base agent, told its role, the user's standing guidance
- * (the config's, read at every wake, so it holds for the whole run) and what the wake shows it.
- */
-export function varopPrompt(wake: string, guidance = ""): string {
+/** The var-op's wake: a fresh fork of the base agent, told its role and what the wake shows it. */
+export function varopPrompt(wake: string): string {
   return `You are now the variational operator of this run. The run's brief is above, in the base agent's first message. How to work:
 
 ${skillBody(VAROP_SKILL)}
-${guidance.trim() ? `\n# The user's guidance for this run\n\nIt holds at every wake, and where it differs from the above, it wins.\n\n${guidance.trim()}\n` : ""}
+
 # This wake
 
 ${wake}`

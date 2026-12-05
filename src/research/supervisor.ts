@@ -69,6 +69,8 @@ const VAROP_NOTES_MS = 3 * 60_000
  * board are its memory from one wake to the next.
  */
 const JOURNAL_LINES = 40
+/** experiments in flight, in multiples of the endpoints' capacity, past which slots take no turn */
+const EXPERIMENT_BACKLOG = 2
 const LOG_TAIL = 6_000
 /** how often a site's experiments are looked up, and how many looks an end gets for its metrics */
 const SITE_POLL_MS = 3_000
@@ -437,12 +439,12 @@ export class Supervisor {
    */
   private units(): { key: string; type: string; name: string; capacity: number; free: number }[] {
     const busy = (k: string) => this.running.get(k) ?? 0
-    // Backpressure: past the config's experimentBacklog times the endpoints' capacity in experiments queued and
+    // Backpressure: past EXPERIMENT_BACKLOG times the endpoints' capacity in experiments queued and
     // not ended, slots take no turn until some end. A worker waiting on its experiments holds no
     // slot, so without it each free slot starts another hypothesis whose experiments join the line:
     // in one run 182 waited on 8 bench slots, most never to run before the run's end.
     const capacity = this.cfg.endpoints.reduce((n, e) => n + e.capacity, 0)
-    const backlogged = this.inFlightExperiments() >= this.cfg.experimentBacklog * capacity
+    const backlogged = this.inFlightExperiments() >= EXPERIMENT_BACKLOG * capacity
     const offering = (!this.past() || this.queueClosed) && !backlogged
     return [
       ...this.slotKeys().map((key, i) => ({
@@ -1292,7 +1294,7 @@ export class Supervisor {
     )
     const r = await runAgent({
       agent: this.cfg.agent,
-      prompt: varopPrompt(parts.join("\n\n"), this.cfg.guidance),
+      prompt: varopPrompt(parts.join("\n\n")),
       model: modelFor(this.cfg, "varop"),
       cwd: this.repo,
       env: agentEnv(this.run, this.cfg, v.agent),
