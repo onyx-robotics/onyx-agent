@@ -39,10 +39,19 @@
 # nothing; --role changes it), your sign-in and your settings, replaces onyx and upgrades
 # onyx-site, and restarts this machine's site on the new site runner if it's running and idle
 # (one in the middle of an experiment is left running, and it says so).
+#
+# It exits 0 only when the machine is installed and set up: when onyx setup (or onyx site up)
+# fails or stops short, it exits non-zero and says what to run to finish. The new onyx is checked
+# (it runs here) before it replaces the one that's there. The site runner has versions of its own
+# (PyPI's onyx-site, released apart from onyx), so ONYX_VERSION doesn't pick one: ONYX_SITE_FROM
+# does.
+#
+# The whole script is one function, called on its last line: a download cut short runs nothing.
 set -eu
 
 fail() { echo "onyx install: $*" >&2; exit 1; }
 
+main() {
 [ -n "${HOME:-}" ] || fail "no home folder to install into (HOME isn't set)"
 repo="https://github.com/onyx-robotics/onyx-agent/releases"
 version="${ONYX_VERSION:-latest}"
@@ -188,7 +197,9 @@ else echo "Updating, for $(role_name "$role")"; fi
 echo ""
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+# the new onyx, beside where it goes (the same disk, so it replaces the old one in one step)
+new="$dir/.onyx.new.$$"
+trap 'rm -rf "$tmp" "$new"' EXIT
 curl -fsSL -o "$tmp/$bin" "$url/$bin" || fail "couldn't download $url/$bin"
 curl -fsSL -o "$tmp/SHA256SUMS" "$url/SHA256SUMS" || fail "couldn't download $url/SHA256SUMS"
 
@@ -200,9 +211,14 @@ else
 fi
 [ -n "$want" ] && [ "$want" = "$got" ] || fail "$bin doesn't match the release's SHA256SUMS"
 
-chmod +x "$tmp/$bin"
-mv "$tmp/$bin" "$dir/onyx"
-"$dir/onyx" help >/dev/null || fail "$dir/onyx doesn't run on this machine"
+# checked where it will live, before it replaces the onyx that's there: one that doesn't run here
+# (the wrong binary, a folder that runs nothing) leaves the old one as it was
+cp "$tmp/$bin" "$new" && chmod +x "$new" || fail "couldn't write to $dir"
+if ! "$new" help >/dev/null 2>&1; then
+  if [ -n "$had" ]; then fail "the new onyx doesn't run on this machine: the one in $dir is left as it was"
+  else fail "the onyx downloaded ($bin) doesn't run on this machine: nothing was installed"; fi
+fi
+mv -f "$new" "$dir/onyx"
 echo "  onyx          $(short "$dir/onyx")"
 
 case ":$PATH:" in
@@ -232,10 +248,12 @@ if [ "$role" != research ]; then
         ;;
       *)
         echo ""
-        echo "Stopped: onyx is installed, the site runner isn't. To finish, install uv, then run:"
-        echo "  uv tool install onyx-site"
-        echo "  onyx setup --role $role"
-        exit 0
+        echo "Stopped: onyx is installed, the site runner isn't, and the machine isn't set up." >&2
+        echo "To finish, install uv (or run this again with --yes, which installs it), then run:" >&2
+        echo "  uv tool install ${ONYX_SITE_FROM:-onyx-site}" >&2
+        if [ "$role" = site ]; then echo "  onyx setup --role site && onyx site up" >&2
+        else echo "  onyx setup --role $role" >&2; fi
+        exit 1
         ;;
     esac
   fi
@@ -289,10 +307,29 @@ if [ "$setup" = 0 ]; then
   exit 0
 fi
 # at the terminal when there is one: setup signs you in, and a site enrols, in your browser
-if [ -n "$tty" ]; then ONYX_INSTALLER=1 "$dir/onyx" setup --role "$role" --human <"$tty" || true
-else ONYX_INSTALLER=1 "$dir/onyx" setup --role "$role" --human || true; fi
+code=0
+if [ -n "$tty" ]; then ONYX_INSTALLER=1 "$dir/onyx" setup --role "$role" --human <"$tty" || code=$?
+else ONYX_INSTALLER=1 "$dir/onyx" setup --role "$role" --human || code=$?; fi
+if [ "$code" != 0 ]; then
+  echo "" >&2
+  echo "onyx install: onyx is installed, but its setup didn't finish (onyx setup exited $code)." >&2
+  echo "Fix what it says above, then run:" >&2
+  if [ "$role" = site ]; then echo "  onyx setup --role site && onyx site up" >&2
+  else echo "  onyx setup --role $role" >&2; fi
+  exit 1
+fi
 if [ "$role" = site ]; then
   echo "Bringing the site up (onyx site up)"
   echo ""
-  if [ -n "$tty" ]; then "$dir/onyx" site up <"$tty"; else "$dir/onyx" site up; fi
+  if [ -n "$tty" ]; then "$dir/onyx" site up <"$tty" || code=$?
+  else "$dir/onyx" site up || code=$?; fi
+  if [ "$code" != 0 ]; then
+    echo "" >&2
+    echo "onyx install: the site didn't come up (onyx site up exited $code). To finish, run:" >&2
+    echo "  onyx site up" >&2
+    exit 1
+  fi
 fi
+}
+
+main "$@"

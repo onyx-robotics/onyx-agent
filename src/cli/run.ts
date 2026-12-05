@@ -46,14 +46,31 @@ const COMMANDS: Record<string, Command> = {
 const EVERYWHERE = new Set(["setup", "status", "login", "logout", "whoami", "org"])
 
 /**
- * Whether a command is one of this machine's (its role: config.ts). A site has its own site's
- * commands; a machine that only runs research has all but those; one that does both, every one.
- * It keeps a machine's commands to what it's for. It isn't a lock: the role is the user's to
- * change (onyx setup --role).
+ * What a research machine has of `onyx site`: its own site, which a run with an endpoint the
+ * machine runs brings up by itself (research/site.ts), seen, started and stopped. Making the
+ * machine a site for others, and running one (init, enrol, units, drivers, keys), is a site's.
  */
-export function offered(role: Role, name: string): boolean {
+const OWN_SITE = new Set(["up", "down", "status", "help", "--help", "-h", "--version"])
+
+/**
+ * Whether a command is one of this machine's (its role: config.ts). A site has its own site's
+ * commands; a machine that only runs research has all but those, and of `onyx site` what its own
+ * site needs (`args`: the command's arguments; none: whether help lists it); one that does both,
+ * every one. It keeps a machine's commands to what it's for. It isn't a lock: the role is the
+ * user's to change (onyx setup --role).
+ */
+export function offered(role: Role, name: string, args: string[] = []): boolean {
   if (role === "all" || EVERYWHERE.has(name)) return true
-  return role === "site" ? name === "site" : name !== "site"
+  if (role === "site") return name === "site"
+  if (name !== "site") return true
+  return (args.length === 0 || OWN_SITE.has(args[0]!)) && !args.includes("--shared")
+}
+
+/** Why a command isn't one of this machine's, as its refusal says it. */
+function notOffered(role: Role, name: string, args: string[]): string {
+  if (role === "research" && name === "site")
+    return `onyx site ${args.join(" ")} isn't one of this machine's commands: it's set up for research, where onyx site is for your own site (onyx site up, down, status). A site for others is onyx setup --role site, or all for both`
+  return `onyx ${name} isn't one of this machine's commands: it's set up for ${role === "site" ? "a site" : "research"} (onyx setup --role all adds the rest)`
 }
 
 /** Commands whose arguments are all their own: the flags below aren't read after their name. */
@@ -111,10 +128,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     if (!name || name === "help") return help(out, args[0], role)
     const cmd = COMMANDS[name]
     if (!cmd) throw new UsageError(`unknown command ${name}`)
-    if (!offered(role, name))
-      throw new UsageError(
-        `onyx ${name} isn't one of this machine's commands: it's set up for ${role === "site" ? "a site" : "research"} (onyx setup --role all adds the rest)`
-      )
+    if (!offered(role, name, args)) throw new UsageError(notOffered(role, name, args))
     if (wantsHelp) return help(out, name, role)
     const c: Context = {
       io,
