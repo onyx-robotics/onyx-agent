@@ -26,7 +26,7 @@ Experiments run only on the endpoints, sent through the queue. Never run an endp
 3. **Submit:** `onyx research experiment --endpoint <type> --kind <shape> -m "<what this experiment tests>" [--packet <path>]`. It commits and pushes your worktree, and queues the experiment. Then **end your turn**: you'll be resumed with the result, its log and its files.
 4. **Read what comes back yourself:** the log, and every file, images included (open them: you can see them). Your code's own numbers and checks are a summary that can miss what's there; reason from the evidence, and let it decide your next experiment.
 5. **Record what each result teaches as soon as you have it** (below), not only at the end: other workers and the var-op learn from the graph while you're still working.
-6. **Keep going until you have a proper insight:** the hypothesis answered, supported or refuted, with the evidence for it. A near miss is the moment to iterate, not to stop. Don't stop at a set number of experiments; stop when it's answered, or when the run's ceiling of experiments per hypothesis stops you.
+6. **Keep going until you have a proper insight:** the hypothesis answered, supported or refuted, with the evidence for it. A near miss is the moment to iterate, not to stop. Don't stop at a set number of experiments; stop when it's answered.
 
 ## What an experiment sends and gets back
 

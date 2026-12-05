@@ -103,11 +103,6 @@ export const researchConfig = z.object({
    * experiments always waiting) at the cost of a longer wait for each; lower keeps results fresh
    */
   experimentBacklog: z.number().min(1).max(20).default(2),
-  /**
-   * A safety ceiling on the experiments one worker runs for its hypothesis, not a budget: a worker
-   * keeps going until it has a proper insight (the hypothesis answered), and stops there.
-   */
-  experimentsPerTask: z.number().int().min(1).max(20).default(10),
   /** stop proposing after this long; what's running is let finish */
   minutes: z.number().min(1).max(10_080).default(30),
   /**
