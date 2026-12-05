@@ -119,6 +119,13 @@ export interface OnyxClientOptions {
   batchSize?: number
   /** waits out a retry's backoff (default: a timer) */
   sleep?: (ms: number) => Promise<void>
+  /**
+   * A token to go on with when the server refuses this one (401: invalid, expired or revoked),
+   * given the one refused; nothing when there's none. Asked at most once per request, and the
+   * request is sent once more with what it gives: a second refusal is the request's error. How
+   * often a new token may be made is the function's own to limit.
+   */
+  renewToken?: (refused: string) => Promise<string | undefined>
 }
 
 const isMetricOptions = (x: object): x is MetricOptions =>
@@ -126,7 +133,8 @@ const isMetricOptions = (x: object): x is MetricOptions =>
 
 export class OnyxClient {
   private readonly baseUrl: string
-  private readonly token: string
+  private token: string
+  private readonly renewToken?: (refused: string) => Promise<string | undefined>
   private readonly fetchImpl: typeof fetch
   private readonly maxRetries: number
   private readonly timeoutMs: number
@@ -138,6 +146,7 @@ export class OnyxClient {
     const token = opts.token ?? opts.apiKey
     if (!token) throw new Error("OnyxClient needs a token (an API key or a personal token)")
     this.token = token
+    this.renewToken = opts.renewToken
     this.fetchImpl = opts.fetch ?? fetch
     this.maxRetries = opts.maxRetries ?? 4
     this.timeoutMs = opts.timeoutMs ?? 30_000
@@ -155,14 +164,16 @@ export class OnyxClient {
     let attempt = 0
     // one key per write, reused by every retry: the server runs it once and replays the answer
     const idempotencyKey = method === "GET" ? undefined : uuidv7()
+    let renewed = false
     for (;;) {
       let res: Response | undefined
       let networkError: unknown
+      const token = this.token
       try {
         res = await this.fetchImpl(`${this.baseUrl}/api/v1${path}`, {
           method,
           headers: {
-            authorization: `Bearer ${this.token}`,
+            authorization: `Bearer ${token}`,
             ...(body !== undefined
               ? { "content-type": raw ? "application/octet-stream" : "application/json" }
               : {}),
@@ -180,6 +191,18 @@ export class OnyxClient {
       }
       if (res?.ok) return (res.status === 204 ? undefined : await res.json()) as T
       const err = res ? new OnyxApiError(res.status, await res.json().catch(() => ({}))) : undefined
+      // a token that stopped working (a run's key cut short or run out): once per request, go on
+      // with another, when there is one
+      if (res?.status === 401 && this.renewToken && !renewed) {
+        renewed = true
+        // another request of this client may have changed it meanwhile
+        const next =
+          this.token !== token ? this.token : await this.renewToken(token).catch(() => undefined)
+        if (next && next !== token) {
+          this.token = next
+          continue
+        }
+      }
       const retryable = networkError !== undefined || err!.retryable
       if (!retryable || attempt >= this.maxRetries)
         throw (

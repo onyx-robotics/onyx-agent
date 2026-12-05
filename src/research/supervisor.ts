@@ -256,7 +256,7 @@ export class Supervisor {
   private state: RunState
   /** the SDK with the run's current key (renewed in the run's directory) */
   private get onyx(): OnyxClient {
-    return client(this.run.dir)
+    return client(this.run.dir, slug(this.cfg.name))
   }
   /**
    * the SDK with the run's runner key, which claims the run's jobs and reports their ends: kept

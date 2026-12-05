@@ -7,11 +7,10 @@
  * new experiment of the same hypothesis and commit. What was measured before stays as it was,
  * with the measurement it had, and the new results compare with each other.
  */
-import { OnyxClient } from "../sdk"
 import { loadConfig, type LoadedConfig } from "./config"
 import { ensureClone, measurementOf, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
-import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
+import { sideClient, signIn } from "./platform"
 import { COMPUTE, ensureSite } from "./site"
 import { scored, type StageJob } from "./stages"
 import type { ExperimentResult, RunState } from "./state"
@@ -84,8 +83,8 @@ export async function rescore(cfgPath: string): Promise<number> {
   const scorer = resolveCommit(repo, cfg.baseBranch)
   const measurement = measurementOf(repo, scorer, cfg.measurement)
   ensureSite(signIn(), (m) => console.error(m))
-  const key = await exchangeRunKey(slug(cfg.name), WORK_SCOPE)
-  const onyx = new OnyxClient({ baseUrl: key.url, token: key.token })
+  // a key of its own: the run's stays as it is, whether or not the run is going
+  const onyx = await sideClient(slug(cfg.name), "rescore")
   const limits = timeLimits(run, cfg)
 
   const before = Object.values(state.results) as ExperimentResult[]
