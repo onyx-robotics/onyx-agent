@@ -593,7 +593,24 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         createdBy: e.agent,
         newId: () => e.onyx.newId(),
       }
-      const sent = await e.onyx.submitJobs(experimentJobs(spec))
+      const jobs = experimentJobs(spec)
+      const sent = await e.onyx.submitJobs(jobs)
+      // which endpoint each is on, for the supervisor's backpressure (endpoint by endpoint), and
+      // the jobs it's made of besides itself (its run, the gate's run the app put before it), so
+      // a run that ends can cancel all of an experiment and not only its last stage
+      e.run.update<Record<string, string>>(`workers/${task}/endpoints.json`, (on) => ({
+        ...(on ?? {}),
+        [id]: ep.type,
+      }))
+      const stages = [
+        ...jobs.map((j) => j.id),
+        ...sent.jobs.flatMap((j) => (j.gate ? [j.gate.run] : [])),
+      ].filter((j) => j !== id)
+      if (stages.length)
+        e.run.update<Record<string, string[]>>(`workers/${task}/stages.json`, (of) => ({
+          ...(of ?? {}),
+          [id]: stages,
+        }))
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
       // a gate on the endpoint's kind of unit: the app put the run behind a run of this commit on
       // the gate's kind. That run is scored too, when this campaign has an endpoint for it

@@ -33,7 +33,7 @@ import { OnyxClient } from "../sdk"
 import { loadConfig, type LoadedConfig } from "./config"
 import { ensureClone, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
-import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
+import { sideClient, signIn } from "./platform"
 import { COMPUTE, ensureSite } from "./site"
 import { downloadFiles, runDirFor, runFacts, slug } from "./supervisor"
 
@@ -122,8 +122,8 @@ export async function sample(cfgPath: string, argv: string[]): Promise<number> {
   const commit = resolveCommit(repo, cfg.baseBranch)
   // an endpoint with a run command runs on this machine's own site; a site's, wherever its site is
   if (!ep.site) ensureSite(signIn(), (m) => console.error(m))
-  const key = await exchangeRunKey(slug(cfg.name), WORK_SCOPE)
-  const onyx = new OnyxClient({ baseUrl: key.url, token: key.token })
+  // a key of its own: the run's stays as it is, whether or not the run is going
+  const onyx = await sideClient(slug(cfg.name), "sample")
   const id = onyx.newId()
   await onyx.submitJobs([
     {
@@ -247,8 +247,8 @@ export async function score(cfgPath: string, argv: string[]): Promise<number> {
   ensureClone(cfg.remote, repo, cfg.baseBranch)
   const commit = resolveCommit(repo, cfg.baseBranch)
   const behind = unpushed(cfg.root, commit)
-  const key = await exchangeRunKey(slug(cfg.name), WORK_SCOPE)
-  const onyx = new OnyxClient({ baseUrl: key.url, token: key.token })
+  // a key of its own: the run's stays as it is, whether or not the run is going
+  const onyx = await sideClient(slug(cfg.name), "sample")
   const id = onyx.newId()
   await onyx.submitJobs([
     {

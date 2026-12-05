@@ -210,3 +210,61 @@ test("uploadFile sends the file's bytes as they are, and what it is in the query
     "application/octet-stream"
   )
 })
+
+const auth = (c: { init: RequestInit }) => (c.init.headers as Record<string, string>).authorization
+const refused = () =>
+  fail(401, { error: { code: "unauthorized", message: "invalid, expired or revoked API key" } })
+
+test("a refused token is renewed once and the request sent again with the new one", async () => {
+  const f = fakeFetch([refused(), ok(result), ok(result)])
+  const asked: string[] = []
+  const c = new OnyxClient({
+    baseUrl: "http://x",
+    token: "old",
+    fetch: f.impl,
+    renewToken: async (was) => {
+      asked.push(was)
+      return "new"
+    },
+  })
+  await c.ingest({ items: [{ type: "experiment", name: "a" }] })
+  expect(asked).toEqual(["old"])
+  expect(f.calls.map(auth)).toEqual(["Bearer old", "Bearer new"])
+  // the same write both times, under one Idempotency-Key
+  expect(new Set(f.calls.map((x) => x.init.body)).size).toBe(1)
+  expect(
+    new Set(f.calls.map((x) => (x.init.headers as Record<string, string>)["idempotency-key"])).size
+  ).toBe(1)
+  // and the client goes on with the new one
+  await c.ingest({ items: [{ type: "experiment", name: "b" }] })
+  expect(auth(f.calls[2]!)).toBe("Bearer new")
+  expect(asked).toHaveLength(1)
+})
+
+test("a token still refused after its renewal is the request's error: one renewal, no loop", async () => {
+  const f = fakeFetch([refused(), refused()])
+  let asked = 0
+  const c = new OnyxClient({
+    baseUrl: "http://x",
+    token: "old",
+    fetch: f.impl,
+    renewToken: async () => `new-${++asked}`,
+  })
+  await expect(c.me()).rejects.toMatchObject({ status: 401 })
+  expect(asked).toBe(1)
+  expect(f.calls).toHaveLength(2)
+})
+
+test("with no other token to go on with, a refusal isn't sent again", async () => {
+  for (const renewToken of [
+    undefined,
+    async () => undefined,
+    async (was: string) => was,
+    async () => Promise.reject(new Error("not signed in")),
+  ]) {
+    const f = fakeFetch([refused()])
+    const c = new OnyxClient({ baseUrl: "http://x", token: "old", fetch: f.impl, renewToken })
+    await expect(c.me()).rejects.toMatchObject({ status: 401 })
+    expect(f.calls).toHaveLength(1)
+  }
+})

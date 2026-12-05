@@ -91,11 +91,14 @@ remembered (onyx status shows it); without it, the role it has, or all:
   all        research and its experiments on this machine. It becomes your own site at your
              first run (onyx research run brings it up), which takes only your own runs'
              experiments: nobody else's work lands on this machine
-  research   research whose experiments run on other machines' sites
+  research   research whose experiments run on other machines' sites. No site runner is
+             installed; a run with an endpoint this machine runs itself still brings your own
+             site up, as on all
   site       a site that runs experiments for others: git and onyx-site, nothing of research's
              (no coding agent, no sign-in, no skills). onyx site up brings it up
 The role also decides the commands onyx offers here (onyx help): a site has onyx site and no
-research commands, a research machine the reverse, all has both.
+research commands; a research machine has the research commands, and of onyx site only its own
+site's (up, down, status); all has both.
 
 For all and research, it:
   1. checks git, and the coding agents a research run's agents can be sessions of (Claude Code,
@@ -189,7 +192,7 @@ needs none of this: onyx site up.`,
           c.out.line(
             "Next: onyx site up. It starts the site, and an Onyx admin approves it once in the browser."
           )
-      } else c.out.json({ ready: git !== null, role, steps, skills: { dirs: [], names: [] } })
+      } else c.out.json({ ready, role, steps, skills: { dirs: [], names: [] } })
       return EXIT.ok
     }
     // the coding agents a run's agents can be sessions of, each checked as onyx research does
@@ -253,7 +256,7 @@ needs none of this: onyx site up.`,
     if (role === "all" && who && tool("onyx-site") !== null) {
       try {
         const t = target(c.io, readConfig(c.configPath), c.profile)
-        const mine = ensureSite({ url: t.url, token: t.token }, () => {})
+        const mine = await ensureSite({ url: t.url, token: t.token }, () => {})
         const page = `${t.url.replace(/\/+$/, "")}/admin/sites`
         say("your site", true, `running, ${mine.slots} experiments at a time`, [page])
       } catch (e) {
