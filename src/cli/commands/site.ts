@@ -73,7 +73,8 @@ This machine as a site: a machine that runs experiments for research.
 
 A new site is made in the app you're signed in to (onyx login), or Onyx's own; --server names
 another. onyx site help lists every command (init, enrol, run, stop, hold, release, rotate,
-conformance, service): they're the site runner's (the onyx-site package), which onyx site runs.`,
+conformance, service): they're the site runner's (the onyx-site package), which onyx site runs.
+A machine set up for research only has up (its own site), down and status.`,
   async run(c) {
     const argv = c.argv[0] === "help" || c.argv.length === 0 ? ["--help"] : c.argv
     if (argv[0] === "--help" && tool(SITE) === null) {

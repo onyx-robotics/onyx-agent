@@ -1,6 +1,6 @@
 /** A machine's role decides the commands onyx offers on it (run.ts, config.ts). */
 import { expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -13,10 +13,10 @@ const clean = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith("ONYX_"))
 )
 
-async function onyx(args: string[], config: string) {
+async function onyx(args: string[], config: string, path = "/usr/bin:/bin") {
   const p = Bun.spawn([...MAIN, ...args], {
     cwd: tmpdir(),
-    env: { ...clean, ONYX_CONFIG: config, PATH: "/usr/bin:/bin" },
+    env: { ...clean, ONYX_CONFIG: config, PATH: path },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -27,7 +27,7 @@ async function onyx(args: string[], config: string) {
   return { code: await p.exited, out, err }
 }
 
-test("a site has its site's commands, a research machine all but those, and every machine the common ones", () => {
+test("a site has its site's commands, a research machine all but a shared site's, and every machine the common ones", () => {
   for (const common of ["setup", "status", "login", "whoami"])
     for (const role of ["all", "research", "site"] as const)
       expect(offered(role, common)).toBe(true)
@@ -35,7 +35,23 @@ test("a site has its site's commands, a research machine all but those, and ever
   expect(offered("site", "research")).toBe(false)
   expect(offered("site", "ingest")).toBe(false)
   expect(offered("research", "research")).toBe(true)
-  expect(offered("research", "site")).toBe(false)
+  // a research machine's own site (a run brings it up) is seen, started and stopped there
+  expect(offered("research", "site")).toBe(true)
+  for (const own of [["up"], ["up", "--personal"], ["down"], ["status", "--json"], ["help"]])
+    expect(offered("research", "site", own)).toBe(true)
+  // a site for others, and what runs one, isn't
+  for (const shared of [
+    ["up", "--shared"],
+    ["init"],
+    ["enrol"],
+    ["run"],
+    ["hold", "--unit", "rig-1"],
+    ["rotate"],
+    ["conformance", "rig:Rig"],
+    ["service", "install"],
+  ])
+    expect(offered("research", "site", shared)).toBe(false)
+  expect(offered("site", "site", ["enrol"]) && offered("all", "site", ["enrol"])).toBe(true)
   expect(offered("all", "site") && offered("all", "research")).toBe(true)
 })
 
@@ -89,4 +105,46 @@ test("onyx status says what's here without changing anything", async () => {
   expect(s.signedIn).toBeNull()
   expect(s.onyxSite).toBeNull() // none on this PATH
   expect(s.site).toBeNull()
+})
+
+/** A folder with an onyx-site that says what it was given. */
+function fakeSite(): string {
+  const bin = mkdtempSync(join(tmpdir(), "onyx-role-bin-"))
+  writeFileSync(
+    join(bin, "onyx-site"),
+    '#!/bin/sh\n[ "$1" = --version ] && { echo "onyx-site 0"; exit 0; }\necho "args: $*"\n'
+  )
+  chmodSync(join(bin, "onyx-site"), 0o755)
+  return bin
+}
+
+test("on a research machine, every onyx site command a run's messages name runs; a shared site's are refused, with what to do", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "onyx-role-")), "config.json")
+  writeConfig(path, { role: "research", current: null, profiles: {} })
+  const bin = fakeSite()
+  const site = (...args: string[]) => onyx(["site", ...args], path, `${bin}:/usr/bin:/bin`)
+  // what the research runtime tells its user to run (research/site.ts, greedy.ts, supervisor.ts)
+  const named = new Set<string>()
+  for (const f of ["site.ts", "greedy.ts", "supervisor.ts"])
+    for (const m of readFileSync(join(ROOT, "src/research", f), "utf8").matchAll(
+      /onyx site ([a-z]+(?: --[a-z]+)?)/g
+    ))
+      named.add(m[1]!)
+  expect([...named].sort()).toEqual(["down", "status", "up", "up --personal"])
+  for (const cmd of named) {
+    const r = await site(...cmd.split(" "))
+    expect(r.code).toBe(0)
+    expect(r.out).toContain(`args: ${cmd.split(" ")[0]}`)
+  }
+  // its own site, never a shared one
+  expect((await site("up")).out).toContain("args: up --personal")
+  for (const shared of [["up", "--shared"], ["enrol"], ["hold", "--unit", "rig-1"]]) {
+    const r = await site(...shared)
+    expect(r.code).toBe(2)
+    expect(r.err + r.out).toContain("onyx setup --role site")
+    expect(r.out).not.toContain("args:")
+  }
+  const help = await onyx(["help", "--human"], path)
+  expect(help.out).toContain("  site ")
+  expect(help.out).toContain("  research ")
 })

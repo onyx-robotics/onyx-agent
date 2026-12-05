@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { ensureSite, COMPUTE } from "./site"
+import { ensureSite, ensureSiteFor, COMPUTE, siteWatch } from "./site"
 
 const env = { ...process.env }
 let dir: string
@@ -48,32 +48,100 @@ afterEach(() => {
 
 const me = { url: "http://localhost:3000", token: "onyx_pt_me" }
 
-test("a site that isn't running is brought up as the user's own, with their sign-in; one that is, is left alone", () => {
+test("a site that isn't running is brought up as the user's own, with their sign-in; one that is, is left alone", async () => {
   fakeSite(4)
   const said: string[] = []
-  expect(ensureSite(me, (m) => said.push(m)).slots).toBe(4)
+  expect((await ensureSite(me, (m) => said.push(m))).slots).toBe(4)
   expect(readFileSync(join(dir, "asked"), "utf8").trim()).toBe(
     "up --personal server=http://localhost:3000 token=onyx_pt_me"
   )
   expect(said.join("\n")).toContain("onyx site up: said this")
   // running: nothing is asked of it again
   writeFileSync(join(dir, "asked"), "")
-  expect(ensureSite(me, () => {}).slots).toBe(4)
+  expect((await ensureSite(me, () => {})).slots).toBe(4)
   expect(readFileSync(join(dir, "asked"), "utf8")).toBe("")
 })
 
-test("what stops a run's experiments from reaching the site is said before the run starts", () => {
+test("what stops a run's experiments from reaching the site is said before the run starts", async () => {
   // a site that runs no experiments on the computer itself
   fakeSite(0)
-  expect(() => ensureSite(me, () => {})).toThrow(/doesn't run experiments on the computer/)
+  await expect(ensureSite(me, () => {})).rejects.toThrow(/doesn't run experiments on the computer/)
   // one that didn't come up
   rmSync(join(dir, "up"), { force: true })
   fakeSite(2, 1)
-  expect(() => ensureSite(me, () => {})).toThrow(/didn't come up.*said this/)
+  await expect(ensureSite(me, () => {})).rejects.toThrow(/didn't come up.*said this/)
   // one running for another onyx-app: never asked to come up
   fakeSite(2, 0, "https://app.onyxresearch.ai")
   writeFileSync(join(dir, "up"), "")
   writeFileSync(join(dir, "asked"), "")
-  expect(() => ensureSite(me, () => {})).toThrow(/enrolled with https:\/\/app.onyxresearch.ai/)
+  await expect(ensureSite(me, () => {})).rejects.toThrow(
+    /enrolled with https:\/\/app.onyxresearch.ai/
+  )
   expect(readFileSync(join(dir, "asked"), "utf8")).toBe("")
+})
+
+test("endpoints that are all another machine's bring no site up here, and need no sign-in for one", async () => {
+  let asked = 0
+  const bringUp = async () => ({ id: "site", slots: ++asked })
+  const noSignIn = () => {
+    throw new Error("not signed in")
+  }
+  expect(
+    await ensureSiteFor([{ site: true }, { site: true }], noSignIn, () => {}, bringUp)
+  ).toBeNull()
+  expect(asked).toBe(0)
+  // one with a driver command runs on this machine's site
+  expect(
+    await ensureSiteFor(
+      [{ site: true }, { site: false }],
+      () => me,
+      () => {},
+      bringUp
+    )
+  ).toEqual({ id: "site", slots: 1 })
+})
+
+test("a site that stops under a run is said once, tried again at every check, and said once when it's back", async () => {
+  const said: string[] = []
+  let slots = 2
+  let comesUp = false
+  let tries = 0
+  const found: number[] = []
+  const watch = siteWatch({
+    slots: async () => slots,
+    bringUp: async (log) => {
+      tries++
+      log("bringing this machine's site up")
+      if (!comesUp) throw new Error("it didn't come up")
+      return { id: "site", slots: 3 }
+    },
+    log: (m) => said.push(m),
+    up: (s) => found.push(s.slots),
+  })
+  await watch.check()
+  expect(said).toEqual([])
+  // down: said once, with why it couldn't be brought up, however many checks find it so
+  slots = 0
+  await watch.check()
+  await watch.check()
+  await watch.check()
+  expect(tries).toBe(3)
+  expect(watch.down).toBe(true)
+  expect(said.filter((m) => m.includes("stopped answering"))).toHaveLength(1)
+  expect(said.filter((m) => m.includes("bringing this machine's site up"))).toHaveLength(1)
+  expect(said.filter((m) => m.includes("it didn't come up"))).toHaveLength(1)
+  // a check brings it back: said once, and the run has its slots as they are now
+  comesUp = true
+  await watch.check()
+  expect(watch.down).toBe(false)
+  expect(said.filter((m) => m.includes("is back"))).toHaveLength(1)
+  expect(found).toEqual([2, 3])
+  // or it came back by itself (the user started it)
+  slots = 0
+  comesUp = false
+  await watch.check()
+  slots = 2
+  await watch.check()
+  expect(said.filter((m) => m.includes("stopped answering"))).toHaveLength(2)
+  expect(said.filter((m) => m.includes("is back"))).toHaveLength(2)
 })

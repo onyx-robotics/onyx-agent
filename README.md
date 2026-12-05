@@ -79,7 +79,7 @@ Choice 3: a machine with hardware that runs experiments for other people's resea
    onyx site up --shared
    ```
 
-   Without `--shared`, on a machine set up for research, `onyx site up` makes (or restarts) your own site instead. `onyx site down` stops a site; `onyx site status` shows its units and its sync with the app.
+   Without `--shared`, on a machine set up for research, `onyx site up` makes (or restarts) your own site instead. `onyx site down` stops a site; `onyx site status` shows its units and its sync with the app. A machine set up for research only (choice 2) has those three for its own site, which a run with an endpoint the machine runs itself brings up, and none of a shared site's commands.
 
 2. **Add its units and drivers**, following [docs/sites/SETUP.md](docs/sites/SETUP.md), or let your coding agent do it in step 2 above. The running site takes up a changed site file by itself; only a change to a driver's own code needs a restart (`onyx site down`, then `onyx site up`).
 
