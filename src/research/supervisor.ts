@@ -697,18 +697,22 @@ export class Supervisor {
   }
 
   /**
-   * The run is over, for good (the user stopped it, or its time and the grace period are gone):
-   * nothing of it carries on. Not what the deadline does (closeQueue: what's running finishes),
-   * nor a renewal.
+   * The supervisor is leaving. When the run is over for good (its time and the grace period are
+   * gone) nothing of it carries on: its experiments still out are cancelled. A run the user
+   * stopped (Ctrl+C) is one they start again: its experiments run on at their sites, and the
+   * restart reads what ended meanwhile. Not what the deadline does (closeQueue: what's running
+   * finishes), nor a renewal.
    */
   private async finish() {
     // what's still running is cut short now
     this.halt.abort()
     // a stop has cut the agents' turns short: let them settle, so what they end is reported below
     await Promise.race([Promise.allSettled([...this.inflight]), sleep(SETTLE_MS)])
-    await this.cancelExperiments()
-    // over for good (not stopped to restart): later turns still in the queue won't run
-    if (!this.stopping) {
+    // over for good (not stopped to restart): its experiments still out, and later turns still
+    // in the queue, won't run
+    if (this.stopping) this.sayExperimentsOut()
+    else {
+      await this.cancelExperiments()
       const queued = Object.values(this.state.workers).filter(
         (w) => w.phase === "queued" && w.turnJob
       )
@@ -751,6 +755,15 @@ export class Supervisor {
       .catch((e: Error) => this.log(`the last sync: ${e.message}`))
   }
 
+  /** A stopped run's experiments still out: said, since they run on with nobody watching. */
+  private sayExperimentsOut() {
+    const n = this.inFlightExperiments().length
+    if (n)
+      this.log(
+        `stopped with ${n} experiment${n === 1 ? "" : "s"} still out at ${n === 1 ? "its site" : "their sites"}: onyx research run carries the run on and reads them; onyx jobs cancel <id> stops one`
+      )
+  }
+
   /**
    * The run's experiments still queued or running, cancelled: nobody is left to read them, and a
    * site would run them all the same (hours of a simulator, for nothing). A run started again
@@ -760,9 +773,7 @@ export class Supervisor {
   private async cancelExperiments() {
     const ids = this.inFlightExperiments().map((e) => e.id)
     if (!ids.length) return
-    const why = this.stopping
-      ? "the run was stopped (onyx research run carries it on: send the experiment again if it's still needed)"
-      : "the run's time was up"
+    const why = "the run's time was up"
     await this.onyx
       .cancelJobs(ids, why)
       .then((res) => {

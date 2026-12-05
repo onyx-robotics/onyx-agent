@@ -126,6 +126,13 @@ test("a run that ends cancels the experiments it still has out; the deadline alo
   expect(cancelled).toEqual([["queued-hypothesis"], ["exp-out"]])
 })
 
+test("a run the user stopped leaves its experiments running for the restart", async () => {
+  const { sup, cancelled } = runWithExperimentsOut()
+  sup["stopping"] = true
+  await sup["finish"]()
+  expect(cancelled).toEqual([])
+})
+
 test("a run whose experiments can't be cancelled still ends", async () => {
   const { sup, cancelled } = runWithExperimentsOut(() => {
     throw new Error("fetch failed")
