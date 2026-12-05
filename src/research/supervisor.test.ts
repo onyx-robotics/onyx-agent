@@ -3,8 +3,11 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { RunDir } from "./state"
-import { plotLink, writeShim } from "./supervisor"
+import type { OnyxClient } from "../sdk"
+
+import { researchConfig, type LoadedConfig } from "./config"
+import { RunDir, type RunState, type WorkerState } from "./state"
+import { backpressure, effectiveCapacity, plotLink, Supervisor, writeShim } from "./supervisor"
 
 test("agents' onyx is this onyx, for its research commands only", () => {
   // a directory with a quote in it: the shim's command line survives the shell
@@ -33,4 +36,100 @@ test("a run's plot is its campaign's, on the app its key is for, once it's set u
   expect(plotLink(run)).toBeNull()
   run.write("state.json", { campaign: "01a1e5eb-3b4e-7004-af33-f2325141753f" })
   expect(plotLink(run)).toBe("https://app.example/items/01a1e5eb-3b4e-7004-af33-f2325141753f/plot")
+})
+
+const sim = { type: "minimec2.sim", site: false, capacity: 8 }
+const analysis = { type: "minimec2.analysis", site: false, capacity: 2 }
+
+test("an endpoint this machine's site runs has the site's slots at most; another machine's, what it declares", () => {
+  expect(effectiveCapacity(sim, 2)).toBe(2)
+  expect(effectiveCapacity(analysis, 4)).toBe(2)
+  expect(effectiveCapacity({ ...sim, site: true }, 2)).toBe(8)
+  // a site not answering just now: its endpoints still count for one
+  expect(effectiveCapacity(sim, 0)).toBe(1)
+})
+
+test("worker slots are held back only while every endpoint has a backlog", () => {
+  // the simulator's line is long, the analysis endpoint has room: workers go on
+  expect(backpressure([sim, analysis], { "minimec2.sim": 6 }, 2).holding).toBe(false)
+  expect(
+    backpressure([sim, analysis], { "minimec2.sim": 6, "minimec2.analysis": 3 }, 2).holding
+  ).toBe(false)
+  // every endpoint at twice what it runs at once: held, and it says each one's line
+  const all = backpressure([sim, analysis], { "minimec2.sim": 6, "minimec2.analysis": 4 }, 2)
+  expect(all.holding).toBe(true)
+  expect(all.why).toBe(
+    "minimec2.sim 6 in flight for 2 at once, minimec2.analysis 4 in flight for 2 at once"
+  )
+  // by the site's slots, not the declared capacity: 4 in flight fill a 2-slot site's line, where
+  // the declared 8 at once would have taken 16
+  expect(backpressure([sim], { "minimec2.sim": 4 }, 2).holding).toBe(true)
+  expect(backpressure([sim], { "minimec2.sim": 3 }, 2).holding).toBe(false)
+  expect(backpressure([{ ...sim, site: true }], { "minimec2.sim": 15 }, 2).holding).toBe(false)
+})
+
+/** A run with one worker waiting on two experiments, one of which has ended; and a platform that records. */
+function runWithExperimentsOut(cancel?: () => never) {
+  const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-stop-")), "run"))
+  const cfg = {
+    ...researchConfig.parse({
+      name: "stop",
+      goal: "g",
+      remote: "/nowhere",
+      editable: ["src"],
+      metrics: [{ key: "t.score", better: "higher" }],
+      endpoints: [{ type: "t.bench", label: "l", guide: "g.md", driver: "true" }],
+    }),
+    root: run.dir,
+    path: join(run.dir, "research.json"),
+  } satisfies LoadedConfig
+  const worker = {
+    task: "w1",
+    phase: "waiting",
+    pending: [],
+    experiments: [],
+    turnJob: null,
+  } as unknown as WorkerState
+  run.write("state.json", {
+    campaign: "c",
+    supervisor: "s",
+    base: { agent: "b", session: "x" },
+    varop: { agent: "v", session: null, lastWake: 0, wakes: 1 },
+    startedAt: 1,
+    deadline: 1,
+    workers: { w1: worker },
+    results: { "exp-ended": { id: "exp-ended" } },
+    unseen: [],
+  } as unknown as RunState)
+  run.workerDir("w1")
+  run.write("workers/w1/pending.json", ["exp-ended", "exp-out"])
+  run.write("board.json", { tracks: [], hypotheses: [{ id: "h", task: "queued-hypothesis" }] })
+  const cancelled: string[][] = []
+  const onyx = {
+    cancelJobs: async (ids: string[]) => {
+      cancel?.()
+      cancelled.push(ids)
+      return { jobs: ids.map((id) => ({ id, state: "ended" })) }
+    },
+    runnerSync: async () => ({ assign: [], cancel: [], stale: [], rejected: [], nextInMs: 1000 }),
+  } as unknown as OnyxClient
+  return { sup: new Supervisor(cfg, run, { onyx }), cancelled }
+}
+
+test("a run that ends cancels the experiments it still has out; the deadline alone doesn't", async () => {
+  const { sup, cancelled } = runWithExperimentsOut()
+  // the deadline: hypotheses still queued are cancelled, experiments go on (what's running finishes)
+  await sup["closeQueue"]()
+  expect(cancelled).toEqual([["queued-hypothesis"]])
+  // the end, for good: the experiment still out is cancelled, the one that ended isn't asked for
+  await sup["finish"]()
+  expect(cancelled).toEqual([["queued-hypothesis"], ["exp-out"]])
+})
+
+test("a run whose experiments can't be cancelled still ends", async () => {
+  const { sup, cancelled } = runWithExperimentsOut(() => {
+    throw new Error("fetch failed")
+  })
+  await sup["finish"]()
+  expect(cancelled).toEqual([])
 })

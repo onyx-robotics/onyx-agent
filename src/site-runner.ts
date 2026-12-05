@@ -4,11 +4,41 @@
  * setup` ask what's there, and `onyx research run` brings the machine's site up. Everything a site
  * does (taking jobs, fetching commits, running them, keeping files) is the site runner's own.
  */
-import { spawnSync, type SpawnSyncOptions } from "node:child_process"
+import { spawn, spawnSync, type SpawnSyncOptions } from "node:child_process"
 import { accessSync, constants } from "node:fs"
 import { delimiter, join } from "node:path"
 
 export const SITE = "onyx-site"
+/** how long a question to a tool or the site runner may take (ms) */
+const ASK_MS = 15_000
+/** how long installing the site runner, and bringing a site up, may take (ms) */
+export const INSTALL_MS = 5 * 60_000
+export const UP_MS = 3 * 60_000
+
+/**
+ * A program run without blocking the caller (a run's loops go on meanwhile), killed at `timeout`:
+ * its exit status (null: it couldn't start, or was killed) and what it printed.
+ */
+export function runAsync(
+  cmd: string,
+  args: string[],
+  opts: { timeout: number; env?: NodeJS.ProcessEnv; quiet?: boolean }
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((done) => {
+    let stdout = ""
+    let stderr = ""
+    const p = spawn(cmd, args, {
+      env: opts.env ?? process.env,
+      stdio: ["ignore", opts.quiet ? "ignore" : "pipe", "pipe"],
+      timeout: opts.timeout,
+      killSignal: "SIGKILL",
+    })
+    p.stdout?.on("data", (d: Buffer) => (stdout += d.toString()))
+    p.stderr?.on("data", (d: Buffer) => (stderr += d.toString()))
+    p.on("error", () => done({ status: null, stdout, stderr }))
+    p.on("close", (status) => done({ status, stdout, stderr }))
+  })
+}
 
 /** A tool's version line, or null when it isn't on the PATH. */
 export function tool(name: string, args = ["--version"]): string | null {
@@ -44,17 +74,12 @@ export interface SiteStatus {
   units: { id: string; unit_type?: string; state?: string; reason?: string }[]
 }
 
-/** This machine's site, as the site runner says; null when it has never run here. */
-export function siteStatus(): SiteStatus | null {
+/** What `onyx-site status --json` printed, read; null when it printed no status. */
+function readStatus(stdout: string): SiteStatus | null {
   try {
-    const p = spawnSync(SITE, ["status", "--json"], {
-      encoding: "utf8",
-      timeout: 15_000,
-      env: process.env,
-    })
-    const at = p.stdout.indexOf("{")
+    const at = stdout.indexOf("{")
     if (at < 0) return null
-    const st = JSON.parse(p.stdout.slice(at)) as {
+    const st = JSON.parse(stdout.slice(at)) as {
       running?: boolean
       site_id?: string | null
       sync?: { server: string | null; state: string }
@@ -72,6 +97,25 @@ export function siteStatus(): SiteStatus | null {
   }
 }
 
+/** This machine's site, as the site runner says; null when it has never run here. */
+export function siteStatus(): SiteStatus | null {
+  try {
+    const p = spawnSync(SITE, ["status", "--json"], {
+      encoding: "utf8",
+      timeout: ASK_MS,
+      env: process.env,
+    })
+    return readStatus(p.stdout)
+  } catch {
+    return null
+  }
+}
+
+/** The same, without blocking the caller: what a run's loops ask while it runs. */
+export async function siteStatusAsync(): Promise<SiteStatus | null> {
+  return readStatus((await runAsync(SITE, ["status", "--json"], { timeout: ASK_MS })).stdout)
+}
+
 /**
  * The site runner on this machine, installed with uv when it's missing: false when it can't be
  * (no uv). `from`: what to install it from instead of PyPI (ONYX_SITE_FROM: a version, a path).
@@ -82,8 +126,27 @@ export function ensureSiteRunner(say: (line: string) => void, from = SITE): bool
   say(`installing ${SITE} (uv tool install ${from})`)
   const p = spawnSync("uv", ["tool", "install", "--quiet", "--force", from], {
     stdio: ["ignore", "ignore", "inherit"],
+    timeout: INSTALL_MS,
   })
   return p.status === 0 && tool(SITE) !== null
+}
+
+/** The same, without blocking the caller (a run that finds its site gone installs nothing in its way). */
+export async function ensureSiteRunnerAsync(
+  say: (line: string) => void,
+  from = SITE
+): Promise<boolean> {
+  const has = async (name: string) =>
+    (await runAsync(name, ["--version"], { timeout: ASK_MS })).status === 0
+  if (await has(SITE)) return true
+  if (!(await has("uv"))) return false
+  say(`installing ${SITE} (uv tool install ${from})`)
+  const p = await runAsync("uv", ["tool", "install", "--quiet", "--force", from], {
+    timeout: INSTALL_MS,
+    quiet: true,
+  })
+  for (const line of p.stderr.split("\n")) if (line.trim()) say(`  ${line}`)
+  return p.status === 0 && (await has(SITE))
 }
 
 /**
@@ -96,15 +159,25 @@ export function runSiteRunner(
   signIn: { url: string | null; token: string | null },
   opts: SpawnSyncOptions = {}
 ) {
+  return spawnSync(SITE, args, { ...opts, env: siteRunnerEnv(args, signIn) })
+}
+
+function siteRunnerEnv(args: string[], signIn: { url: string | null; token: string | null }) {
   const personal = args[0] === "up" && args.includes("--personal")
   const { ONYX_TOKEN: _, ...env } = process.env
-  return spawnSync(SITE, args, {
-    ...opts,
-    env: {
-      ...env,
-      ONYX_SITE_PROG: "onyx site",
-      ...(signIn.url ? { ONYX_SITE_SERVER: signIn.url } : {}),
-      ...(personal && signIn.token ? { ONYX_TOKEN: signIn.token } : {}),
-    },
-  })
+  return {
+    ...env,
+    ONYX_SITE_PROG: "onyx site",
+    ...(signIn.url ? { ONYX_SITE_SERVER: signIn.url } : {}),
+    ...(personal && signIn.token ? { ONYX_TOKEN: signIn.token } : {}),
+  }
+}
+
+/** The same, without blocking the caller, and stopped at `timeout`: what it printed, and its exit. */
+export function runSiteRunnerAsync(
+  args: string[],
+  signIn: { url: string | null; token: string | null },
+  timeout: number
+) {
+  return runAsync(SITE, args, { timeout, env: siteRunnerEnv(args, signIn) })
 }

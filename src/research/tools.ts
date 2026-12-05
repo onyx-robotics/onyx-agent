@@ -599,6 +599,11 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           createdBy: e.agent,
         },
       ])
+      // which endpoint each is on, for the supervisor's backpressure (endpoint by endpoint)
+      e.run.update<Record<string, string>>(`workers/${task}/endpoints.json`, (on) => ({
+        ...(on ?? {}),
+        [id]: ep.type,
+      }))
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
       return `experiment ${id} queued on ${ep.type} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s. End your turn now: you'll be resumed with its result.`
     },
