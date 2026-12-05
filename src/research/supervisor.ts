@@ -56,7 +56,7 @@ import {
   type WorkerState,
 } from "./state"
 import { selfCommand, shellQuote } from "./self"
-import { ensureSite } from "./site"
+import { ensureSite, ensureSiteFor, needsOwnSite, siteSlotsNow, siteWatch } from "./site"
 import { boardText, relatedText, type Board } from "./tools"
 
 const slug = (s: string) =>
@@ -84,8 +84,10 @@ const VAROP_NOTES_MS = 3 * 60_000
  * board are its memory from one wake to the next.
  */
 const JOURNAL_LINES = 40
-/** experiments in flight, in multiples of the endpoints' capacity, past which slots take no turn */
-const EXPERIMENT_BACKLOG = 2
+/** an endpoint's experiments in flight, in multiples of what it runs at once, at which it has a backlog */
+export const EXPERIMENT_BACKLOG = 2
+/** how often this machine's site is asked whether it's still there (a status read) */
+const SITE_CHECK_MS = 90_000
 const LOG_TAIL = 6_000
 /** how often a site's experiments are looked up, and how many looks an end gets for its metrics */
 const SITE_POLL_MS = 3_000
@@ -101,6 +103,34 @@ const TURN_NOTE_MAX = 2_000
 const RELATED_ON_RESUME = 6
 /** a worker's next turn goes ahead of every new hypothesis (theirs are the var-op's, far lower) */
 const TURN_PRIORITY = JOB_PRIORITY_MAX
+
+/**
+ * How many experiments an endpoint really runs at once: one this machine's site runs (a `driver`
+ * command) no more than the site has slots, whatever capacity it declares; another machine's, what
+ * it declares.
+ */
+export const effectiveCapacity = (ep: { site: boolean; capacity: number }, siteSlots: number) =>
+  ep.site ? ep.capacity : Math.max(1, Math.min(ep.capacity, siteSlots))
+
+/**
+ * Backpressure, endpoint by endpoint: one has a backlog once its experiments in flight (queued or
+ * running) number EXPERIMENT_BACKLOG times what it runs at once. Worker slots are held back only
+ * while every endpoint has one (`holding`): a worker can still use an endpoint with room, so a
+ * line at a slow simulator doesn't idle the workers a quick analysis endpoint could serve. `why`
+ * says each endpoint's line, for the log.
+ */
+export function backpressure(
+  endpoints: { type: string; site: boolean; capacity: number }[],
+  inFlight: Record<string, number>,
+  siteSlots: number
+): { holding: boolean; why: string } {
+  const lines = endpoints.map((e) => {
+    const n = inFlight[e.type] ?? 0
+    const at = effectiveCapacity(e, siteSlots)
+    return { full: n >= EXPERIMENT_BACKLOG * at, say: `${e.type} ${n} in flight for ${at} at once` }
+  })
+  return { holding: lines.every((l) => l.full), why: lines.map((l) => l.say).join(", ") }
+}
 
 export function runDirFor(cfg: LoadedConfig) {
   return new RunDir(join(cfg.root, ".onyx-research", slug(cfg.name)))
@@ -226,14 +256,14 @@ export class Supervisor {
   private state: RunState
   /** the SDK with the run's current key (renewed in the run's directory) */
   private get onyx(): OnyxClient {
-    return client(this.run.dir)
+    return this.opts.onyx ?? client(this.run.dir)
   }
   /**
    * the SDK with the run's runner key, which claims the run's jobs and reports their ends: kept
    * where the run's agents can't read it, and the only key of the run's that can
    */
   private get runnerOnyx(): OnyxClient {
-    return runnerClient(this.run.dir, slug(this.cfg.name))
+    return this.opts.onyx ?? runnerClient(this.run.dir, slug(this.cfg.name))
   }
   private readonly repo: string
   private readonly journal = new Map<string, HeldJob>()
@@ -258,12 +288,17 @@ export class Supervisor {
   private siteSlots = 0
   /** this machine's site, as the app knows it: its experiments' files are on this disk */
   private siteId: string | null = null
+  /** worker slots are held back, every endpoint having a backlog: said once when it starts and ends */
+  private holding = false
 
   constructor(
     private readonly cfg: LoadedConfig,
     private readonly run: RunDir,
-    /** resumed with this many minutes more to propose (`onyx research run --minutes`) */
-    private readonly opts: { minutes?: number } = {}
+    /**
+     * minutes: resumed with this many more to propose (`onyx research run --minutes`); onyx: the
+     * platform, in place of the run's keys' clients (tests)
+     */
+    private readonly opts: { minutes?: number; onyx?: OnyxClient } = {}
   ) {
     this.state = run.state()
     this.repo = run.path("repo")
@@ -387,12 +422,6 @@ export class Supervisor {
     while (!this.done()) {
       if (Date.now() >= next) {
         next = Date.now() + RENEW_EVERY_MS
-        // the site is the machine's and outlives runs, but one stopped meanwhile is started again
-        try {
-          this.startSite()
-        } catch (e) {
-          this.log(`this machine's site: ${(e as Error).message}`)
-        }
         await renewRunKey(this.run.dir, slug(this.cfg.name)).catch((e: Error) =>
           this.log(`renewing the run key: ${e.message}`)
         )
@@ -435,7 +464,7 @@ export class Supervisor {
     await renewRunKey(this.run.dir, slug(this.cfg.name))
     // the config may have changed since setup: a new metric, another endpoint
     await declareVocabulary(this.onyx, this.cfg, (m) => this.log(m))
-    this.startSite()
+    await this.startSite()
     await this.resume()
     this.log(
       `run "${this.cfg.name}": ${this.cfg.workers} workers, proposing until ${new Date(this.state.deadline).toISOString().slice(11, 19)}`
@@ -445,6 +474,7 @@ export class Supervisor {
       this.varopLoop(),
       this.waitingLoop(),
       this.siteLoop(),
+      this.siteWatchLoop(),
       this.keyLoop(),
     ])
     this.log("stopped.")
@@ -455,17 +485,49 @@ export class Supervisor {
    * (site.ts), and left running after the run, since it is the machine's. It takes the run's
    * experiments off the queue itself. A run whose endpoints are all another machine's has none.
    */
-  private startSite() {
-    const own = this.cfg.endpoints.filter((e) => !e.site)
-    if (!own.length) return
+  private async startSite() {
+    const site = await ensureSiteFor(this.cfg.endpoints, signIn, (m) => this.log(m))
+    if (site) this.siteIs(site)
+  }
+
+  /** The machine's site as it was just found: how many experiments it runs at a time, said when that changes. */
+  private siteIs(site: { id?: string | null; slots: number }) {
     const was = this.siteSlots
-    const site = ensureSite(signIn(), (m) => this.log(m))
     this.siteSlots = site.slots
-    this.siteId = site.id
+    if (site.id !== undefined) this.siteId = site.id
     if (was !== this.siteSlots)
       this.log(
-        `this machine's site runs ${own.map((e) => `${e.type} (${e.capacity} at once)`).join(", ")}, ${this.siteSlots} experiments at a time, taking the run's experiments off the queue itself`
+        `this machine's site runs ${this.cfg.endpoints
+          .filter((e) => !e.site)
+          .map((e) => `${e.type} (${e.capacity} at once)`)
+          .join(
+            ", "
+          )}, ${this.siteSlots} experiments at a time, taking the run's experiments off the queue itself`
       )
+  }
+
+  /**
+   * The site is the machine's and outlives runs, but it can stop under one (a reboot, `onyx site
+   * down`, a crash): its experiments then wait in the queue, and so do their workers. So it's asked
+   * how it is every minute or two (a status read: site.ts siteWatch), which says once that it's
+   * gone, starts it again, and says once that it's back.
+   */
+  private async siteWatchLoop() {
+    if (!needsOwnSite(this.cfg.endpoints)) return
+    const watch = siteWatch({
+      slots: siteSlotsNow,
+      bringUp: (log) => ensureSite(signIn(), log),
+      log: (m) => this.log(m),
+      up: (site) => this.siteIs(site),
+    })
+    let next = Date.now() + SITE_CHECK_MS
+    while (!this.done()) {
+      if (Date.now() >= next) {
+        await watch.check()
+        next = Date.now() + SITE_CHECK_MS
+      }
+      await sleep(5000)
+    }
   }
 
   // ------------------------------------------------------------ runner
@@ -480,13 +542,12 @@ export class Supervisor {
    * Past the deadline, once the hypotheses still queued are cancelled, slots take only later turns.
    */
   private units(): { key: string; type: string; name: string; capacity: number; free: number }[] {
-    // Backpressure: past EXPERIMENT_BACKLOG times the endpoints' capacity in experiments queued and
-    // not ended, slots take no turn until some end. A worker waiting on its experiments holds no
-    // slot, so without it each free slot starts another hypothesis whose experiments join the line:
-    // in one run 182 waited on 8 bench slots, most never to run before the run's end.
-    const capacity = this.cfg.endpoints.reduce((n, e) => n + e.capacity, 0)
-    const backlogged = this.inFlightExperiments() >= EXPERIMENT_BACKLOG * capacity
-    const offering = (!this.past() || this.queueClosed) && !backlogged
+    // Backpressure: while every endpoint has EXPERIMENT_BACKLOG times what it runs at once in
+    // experiments queued and not ended, slots take no turn until some end. A worker waiting on its
+    // experiments holds no slot, so without it each free slot starts another hypothesis whose
+    // experiments join the line: in one run 182 waited on 8 bench slots, most never to run before
+    // the run's end. Endpoint by endpoint, by what each really runs at once (backpressure)
+    const offering = (!this.past() || this.queueClosed) && !this.heldBack()
     return [
       ...this.slotKeys().map((key, i) => ({
         key,
@@ -502,13 +563,41 @@ export class Supervisor {
     return Date.now() > this.state.deadline
   }
 
-  /** Experiments this run has submitted that haven't ended: queued or running, anywhere. */
-  private inFlightExperiments(): number {
-    let n = 0
-    for (const w of Object.values(this.state.workers))
-      if (w.phase !== "done")
-        for (const id of this.pendingOf(w.task)) if (!this.state.results[id]) n++
-    return n
+  /**
+   * Experiments this run has submitted that haven't ended (queued or running, anywhere), each with
+   * its endpoint (as `onyx research experiment` noted it beside the worker's pending ones; one
+   * sent before that was kept counts for the first endpoint).
+   */
+  private inFlightExperiments(): { id: string; endpoint: string }[] {
+    const all: { id: string; endpoint: string }[] = []
+    for (const w of Object.values(this.state.workers)) {
+      if (w.phase === "done") continue
+      const pending = this.pendingOf(w.task).filter((id) => !this.state.results[id])
+      if (!pending.length) continue
+      const on = this.run.read<Record<string, string>>(`workers/${w.task}/endpoints.json`) ?? {}
+      for (const id of pending) all.push({ id, endpoint: on[id] ?? this.cfg.endpoints[0]!.type })
+    }
+    return all
+  }
+
+  /**
+   * Whether worker slots are held back now (every endpoint has a backlog), said when it starts and
+   * when it ends: a run whose workers sit idle behind a line of experiments isn't stalled.
+   */
+  private heldBack(): boolean {
+    const inFlight: Record<string, number> = {}
+    for (const e of this.inFlightExperiments())
+      inFlight[e.endpoint] = (inFlight[e.endpoint] ?? 0) + 1
+    const { holding, why } = backpressure(this.cfg.endpoints, inFlight, this.siteSlots)
+    if (holding !== this.holding) {
+      this.holding = holding
+      this.log(
+        holding
+          ? `holding workers back until experiments end: every endpoint has a backlog (${why})`
+          : `workers' slots take turns again (${why})`
+      )
+    }
+    return holding
   }
 
   private done() {
@@ -604,11 +693,20 @@ export class Supervisor {
       }
       await sleep(wait)
     }
-    // the run is over (a stop, or the grace period gone): what's still running is cut short now
+    await this.finish()
+  }
+
+  /**
+   * The run is over, for good (the user stopped it, or its time and the grace period are gone):
+   * nothing of it carries on. Not what the deadline does (closeQueue: what's running finishes),
+   * nor a renewal.
+   */
+  private async finish() {
+    // what's still running is cut short now
     this.halt.abort()
     // a stop has cut the agents' turns short: let them settle, so what they end is reported below
-    // (a site's experiment still running isn't waited for: a restart picks it back up)
     await Promise.race([Promise.allSettled([...this.inflight]), sleep(SETTLE_MS)])
+    await this.cancelExperiments()
     // over for good (not stopped to restart): later turns still in the queue won't run
     if (!this.stopping) {
       const queued = Object.values(this.state.workers).filter(
@@ -651,6 +749,34 @@ export class Supervisor {
         for (const r of sent) if (r.state === "ended") this.release(String(r.id))
       })
       .catch((e: Error) => this.log(`the last sync: ${e.message}`))
+  }
+
+  /**
+   * The run's experiments still queued or running, cancelled: nobody is left to read them, and a
+   * site would run them all the same (hours of a simulator, for nothing). A run started again
+   * finds each ended (cancelled, with why, or with its result if it ended first) and its worker
+   * is told, as of any experiment's end. One that couldn't be cancelled is said, and left.
+   */
+  private async cancelExperiments() {
+    const ids = this.inFlightExperiments().map((e) => e.id)
+    if (!ids.length) return
+    const why = this.stopping
+      ? "the run was stopped (onyx research run carries it on: send the experiment again if it's still needed)"
+      : "the run's time was up"
+    await this.onyx
+      .cancelJobs(ids, why)
+      .then((res) => {
+        const ended = res.jobs.filter((j) => j.state === "ended").length
+        const stopping = res.jobs.length - ended
+        this.log(
+          `the run is over: ${ended} of its ${ids.length} experiments still out cancelled${stopping ? `, ${stopping} more being stopped by their site` : ""}`
+        )
+      })
+      .catch((e: Error) =>
+        this.log(
+          `cancelling the run's ${ids.length} experiments still out: ${e.message} (onyx jobs cancel <id> stops one)`
+        )
+      )
   }
 
   /**
