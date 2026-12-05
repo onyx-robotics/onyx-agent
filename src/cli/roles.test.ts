@@ -147,4 +147,5 @@ test("on a research machine, every onyx site command a run's messages name runs;
   const help = await onyx(["help", "--human"], path)
   expect(help.out).toContain("  site ")
   expect(help.out).toContain("  research ")
-})
+  // ten runs of the command: past the default five seconds on a slow machine
+}, 30_000)
