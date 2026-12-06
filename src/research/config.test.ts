@@ -16,7 +16,13 @@ test("a config's endpoints and metrics, as the definitions the run adds to the o
       { key: "bench.poses", better: "higher", label: "Poses reached" },
     ],
     endpoints: [
-      { type: "bench.sim", label: "the sim, run by a site", guide: "g.md", site: true },
+      {
+        type: "bench.sim",
+        label: "the sim, run by a site",
+        guide: "g.md",
+        site: true,
+        icon: "cpu",
+      },
       { type: "bench.sim", label: "again", guide: "g.md", driver: "x" },
     ],
   })
@@ -28,6 +34,7 @@ test("a config's endpoints and metrics, as the definitions the run adds to the o
       parent: "research_endpoint",
       label: "Bench sim",
       description: "the sim, run by a site",
+      icon: "cpu",
     },
   ])
   expect(v.properties.map((p) => [p.key, p.label, p.unit, p.better])).toEqual([

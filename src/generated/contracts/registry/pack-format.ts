@@ -42,56 +42,13 @@ const statusClass = z.enum([
 ])
 
 /**
- * The icons a type may have (Lucide's names: the app draws them): what an item of the type is, at a
- * glance, a unit's on the Sites page. A type with none takes its nearest ancestor's, else a box.
+ * An icon's name, Lucide's (`gpu`, `hand-grab`): its shape here; that Lucide has it is checked when
+ * a pack is loaded (the server's `isIconName`).
  */
-export const TYPE_ICONS = [
-  "box",
-  "cuboid",
-  "boxes",
-  "package",
-  "cpu",
-  "gpu",
-  "microchip",
-  "memory-stick",
-  "server",
-  "hard-drive",
-  "monitor",
-  "laptop",
-  "router",
-  "cable",
-  "container",
-  "cloud",
-  "database",
-  "bot",
-  "brain-circuit",
-  "workflow",
-  "hand",
-  "hand-grab",
-  "cog",
-  "wrench",
-  "gauge",
-  "battery",
-  "battery-charging",
-  "zap",
-  "magnet",
-  "thermometer",
-  "flask-conical",
-  "test-tube",
-  "microscope",
-  "atom",
-  "orbit",
-  "camera",
-  "radio",
-  "satellite",
-  "globe",
-  "car",
-  "plane",
-  "rocket",
-  "drone",
-  "dice-5",
-] as const
-export type TypeIcon = (typeof TYPE_ICONS)[number]
+export const iconName = z
+  .string()
+  .max(40)
+  .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "an icon is a Lucide icon's name, like gpu or hand-grab")
 
 export const packTypeSchema = z.object({
   key,
@@ -108,8 +65,11 @@ export const packTypeSchema = z.object({
    * which may differ; `condition` (the default) for what must match (datasets, protocols)
    */
   comparison: z.enum(["subject", "condition"]).optional(),
-  /** how an item of it is drawn at a glance (TYPE_ICONS); only how it looks, so it may change */
-  icon: z.enum(TYPE_ICONS).optional(),
+  /**
+   * how an item of it is drawn at a glance, a Lucide icon's name (a type without one takes its
+   * nearest ancestor's, else a box); only how it looks, so its pack may change it
+   */
+  icon: iconName.optional(),
 })
 
 export const packRelationSchema = z.object({

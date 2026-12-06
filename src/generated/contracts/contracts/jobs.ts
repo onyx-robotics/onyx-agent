@@ -7,6 +7,7 @@
 import { z } from "zod"
 
 import { ingestMetrics, ingestRef, itemRef } from "./write"
+import { iconName } from "../registry/pack-format"
 
 const uuid = z.string().uuid()
 const isoDate = z.string().datetime({ offset: true })
@@ -229,6 +230,9 @@ export interface QueueState {
   reason: string | null
 }
 
+/** POST /sites/:id/icon (admins): a site's icon, a Lucide icon's name; null for the app's default */
+export const siteIconInput = z.object({ icon: iconName.nullable() })
+
 /** POST /sites/me: what a site says about itself when it starts */
 export const siteReportInput = z.object({
   /** where its file server is, as people's browsers reach it */
@@ -259,6 +263,8 @@ export interface SiteSelf {
 export interface SiteRow {
   id: string
   name: string
+  /** what it is at a glance, a Lucide icon's name (none: the app's default) */
+  icon: string | null
   agentEntityId: string
   filesUrl: string | null
   version: string | null

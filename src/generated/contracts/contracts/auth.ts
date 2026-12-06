@@ -1,6 +1,8 @@
 // Generated from packages/core/src/contracts/auth.ts in Onyx's monorepo (bun run agent:contracts): don't edit.
 import { z } from "zod"
 
+import { iconName } from "../registry/pack-format"
+
 /**
  * The device flow (RFC 8628) that `onyx login` uses: the CLI asks for a code, a person approves it
  * in the browser, and the CLI redeems it for a token. The wire shapes follow the RFC (form or JSON
@@ -116,11 +118,14 @@ export const deviceApprovalInput = z.object({
   userCode: z.string().min(8).max(20),
   orgId: z.string().uuid(),
   scopes: z.array(scope).optional(),
-  /** a site-runner's request (admins only): an existing site to re-approve, or a new site's name */
+  /**
+   * a site-runner's request (admins only): an existing site to re-approve, or a new site's name and
+   * its icon (a Lucide icon's name; none: the app's default)
+   */
   site: z
     .union([
       z.object({ id: z.string().uuid() }).strict(),
-      z.object({ name: z.string().trim().min(1).max(100) }).strict(),
+      z.object({ name: z.string().trim().min(1).max(100), icon: iconName.optional() }).strict(),
     ])
     .optional(),
 })

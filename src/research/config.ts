@@ -8,6 +8,7 @@ import { dirname, isAbsolute, resolve } from "node:path"
 
 import { z } from "zod"
 
+import { iconName } from "../generated/contracts/registry/pack-format"
 import { AGENT_CLIS, DEFAULT_AGENT, type AgentModelRole } from "./agents"
 
 const endpoint = z.object({
@@ -40,6 +41,11 @@ const endpoint = z.object({
    * during the run (`onyx research limit`), for that run only
    */
   timeoutS: z.number().int().min(10).max(86_400).default(1800),
+  /**
+   * its unit type's icon, a Lucide icon's name (`gpu`, `hand-grab`), when the run declares the
+   * type: the org's afterwards (a config doesn't change a type that's there)
+   */
+  icon: iconName.optional(),
 })
 
 export const researchConfig = z.object({
@@ -135,6 +141,7 @@ export function vocabularyOf(cfg: ResearchConfig) {
         parent: "research_endpoint",
         label: humanize(e.type),
         description: e.label,
+        ...(e.icon && { icon: e.icon }),
       })),
     properties: cfg.metrics.map((m) => ({
       key: m.key,
