@@ -5,7 +5,7 @@
 import { z } from "zod"
 
 import { GRAPH_ITEMS, GRAPH_ITEMS_MAX } from "../view/graph"
-import { nodeRef, viewSpec } from "../view/spec"
+import { BIG_DIM, nodeRef, viewSpec, viewWhere } from "../view/spec"
 import { TREE_LEVEL_MAX, TREE_MIN_RUNS, TREE_SPLITS_MAX } from "../view/tree-graph"
 import { plotPick, plotScope } from "./plots"
 
@@ -118,6 +118,56 @@ export const treeGraphQueueQuery = z.strictObject({
   head: z.number().int().min(1).max(20).default(5),
 })
 export type TreeGraphQueueQueryInput = z.input<typeof treeGraphQueueQuery>
+
+/**
+ * Who's on a campaign's work right now (the Graph's Agents and Units): the hypotheses and tracks
+ * (entity ids) to say it for.
+ */
+export const graphResourcesQuery = z.strictObject({
+  keys: z.array(z.guid()).min(1).max(500),
+})
+export type GraphResourcesQueryInput = z.input<typeof graphResourcesQuery>
+
+/**
+ * How much of who's time a campaign's rows have had (the Graph's Agents and Units, all along): each
+ * row's key and what it counts (a closed row: it and what's under it), hypothesis and track ids.
+ */
+export const graphAttentionQuery = z.strictObject({
+  rows: z
+    .array(z.strictObject({ key: z.guid(), members: z.array(z.guid()).min(1).max(500) }))
+    .min(1)
+    .max(500),
+})
+export type GraphAttentionQueryInput = z.input<typeof graphAttentionQuery>
+
+/**
+ * The Graph's hypotheses and tracks, as it reads them (their names, how they stand, what they're
+ * in and came of): the items, and the relations of theirs to read (keys). As many as a lane group
+ * shows: the org's tracks are read as one (`BIG_DIM`; a group shows every value up to it).
+ */
+export const graphRecordsQuery = z.strictObject({
+  ids: z.array(z.guid()).min(1).max(BIG_DIM),
+  rels: z.array(z.string().min(1)).min(1).max(10),
+})
+export type GraphRecordsQueryInput = z.input<typeof graphRecordsQuery>
+
+/**
+ * A campaign's Graph in one read (items/graph-campaign.ts): `to`, the day's end its reads end at.
+ * With `campaign` (one the page has listed: its conditions and tracks), that one; else the org's
+ * campaigns too, and the one asked for (`goal`), or the one worked on last.
+ */
+export const graphCampaignQuery = z.strictObject({
+  to: z.number().int().min(0),
+  goal: z.guid().nullable().default(null),
+  campaign: z
+    .strictObject({
+      toward: viewWhere,
+      // (the page reads a campaign through at most TRACKS_MOST of them: view/graph-campaign.ts)
+      tracks: z.array(z.guid()).max(50),
+    })
+    .optional(),
+})
+export type GraphCampaignQueryInput = z.input<typeof graphCampaignQuery>
 
 /** What a flow's new items are, past what a delta says. */
 export const flowItemsQuery = z.strictObject({ ids: z.array(z.guid()).min(1).max(200) })

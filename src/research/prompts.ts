@@ -74,7 +74,7 @@ ${metrics.join("\n")}
 **Measurement:** ${c.measurement.map((p) => `\`${p}\``).join(", ")} define how results are measured. They change only in a measurement hypothesis.
 
 
-**Workers:** ${c.workers} slots. At most ${c.experimentsPerTask} experiments per hypothesis. The run proposes for ${c.minutes} minutes.
+**Workers:** ${c.workers} slots. The run proposes for ${c.minutes} minutes.
 
 **Endpoints:**
 

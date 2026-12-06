@@ -540,9 +540,6 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const w = e.run.state().workers[task]
       if (!w) throw new Error(`no worker for task ${task}`)
       const pending = e.run.read<string[]>(`workers/${task}/pending.json`) ?? []
-      const done = w.experiments.length + pending.length
-      if (done >= e.cfg.experimentsPerTask)
-        return `You've reached the run's ceiling of ${e.cfg.experimentsPerTask} experiments for one hypothesis. Record your insights, including what you'd test next and why, and finish: the var-op can give a follow-up its own hypothesis.`
       if (o.packet && !existsSync(join(w.worktree, o.packet)))
         throw new Usage(
           `--packet ${o.packet}: no such file in your worktree (write packets in ${PACKETS_DIR}/)`
