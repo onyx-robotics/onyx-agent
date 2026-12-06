@@ -3,18 +3,18 @@
  * comes after another (docs/jobs.md, "Stages"); what the stages of an experiment are is decided
  * here, from its endpoint:
  *
- * - an experiment is run, then judged: the run is a plain job that leaves a record, and the
- *   experiment itself is the scoring of that record by its endpoint's `scorer`, on compute,
- *   after it. A run never judges itself;
- * - on an endpoint with no scorer, the experiment is its run alone: it leaves a record and has no
- *   metrics. Information, which can be scored later (rescore.ts);
+ * - an experiment is its run: the job on the endpoint's unit that leaves a record. It tests the
+ *   hypothesis, and it's what everything reads as the experiment. A run never judges itself;
+ * - its scoring is a job of its own after it, on compute: the endpoint's `scorer` on that record.
+ *   It says what it scores (`scores`, docs/jobs.md, "Scoring") and is linked to it (`used`), so
+ *   what it reports is on the experiment's record as well as its own. An experiment can be scored
+ *   any number of times, each by its own scorer (rescore.ts);
+ * - on an endpoint with no scorer, the experiment has no scoring: it leaves a record and has no
+ *   metrics. Information, which can be scored later;
  * - a gate isn't made here: where the run's kind of unit is gated, the app puts the run behind
  *   a run of the same commit on the gate's kind when it's submitted (docs/jobs.md, "Gates"), and
  *   says so in its answer. That run is scored like any other on its endpoint, when the campaign
  *   has that endpoint (`gateScoring`): what it measured there comes back with the experiment.
- *
- * Whatever the stages, the experiment's id is the id of the job that carries its metrics, so
- * everything that reads an experiment reads that one.
  */
 import type { ResearchConfig } from "./config"
 import { COMPUTE } from "./site"
@@ -30,12 +30,18 @@ export interface StageJob {
   name: string
   summary?: string
   props: Record<string, unknown>
-  links?: { rel: string; dst: string }[]
+  links?: { rel: string; dst: string; props?: Record<string, unknown> }[]
   createdBy?: string
 }
 
+/**
+ * How a scoring is linked to what it scores: it used that job's record, as its scoring (what the
+ * app lists under an experiment as its scorings).
+ */
+export const scoringLink = (of: string) => ({ rel: "used", dst: of, props: { role: "scoring" } })
+
 export interface ExperimentSpec {
-  /** the experiment's id: its last stage's */
+  /** the experiment's id: its run's */
   id: string
   endpoint: Endpoint
   remote: string
@@ -62,103 +68,82 @@ const unitOf = (ep: Endpoint) => (ep.site ? ep.type : COMPUTE)
 /** Whether an endpoint's experiments are scored: it names a scorer. */
 export const scored = (ep: Endpoint) => ep.scorer.trim() !== ""
 
-/** The jobs of an experiment, in the order they run. The last one is the experiment. */
+/** The jobs of an experiment, in the order they run: the experiment (its run), then its scoring. */
 export function experimentJobs(x: ExperimentSpec): StageJob[] {
-  return stages(x, x.endpoint, x.id, undefined, x.name, {})
+  const ep = x.endpoint
+  const experiment: StageJob = {
+    ...shared(x),
+    id: x.id,
+    type: "experiment",
+    on: unitOf(ep),
+    name: x.name,
+    summary: x.summary,
+    links: x.links,
+    props: {
+      ...propsOn(x, ep),
+      stage: "run",
+      // what a site fetches; the ref for remotes that refuse fetching by sha
+      git: { url: x.remote, commit: x.commit, ref: x.branch },
+    },
+  }
+  return scored(ep) ? [experiment, scoringJob(x, ep, x.id, x.name)] : [experiment]
 }
 
-function stages(
+/** The scoring of an experiment, when it has one: the job of `experimentJobs` that isn't it. */
+export const scoringOf = (jobs: StageJob[], experiment: string) =>
+  jobs.find((j) => j.props.scores === experiment)?.id ?? null
+
+const shared = (x: ExperimentSpec) => ({
+  priority: x.priority,
+  ...(x.createdBy ? { createdBy: x.createdBy } : {}),
+})
+
+/** what every job of an experiment on an endpoint says: the commit, the endpoint, its time limit */
+const propsOn = (x: ExperimentSpec, ep: Endpoint) => ({
+  ...x.props,
+  git_sha: x.commit,
+  branch: x.branch,
+  endpoint: ep.type,
+  time_limit_s: x.timeLimits[ep.type] ?? ep.timeoutS,
+})
+
+/**
+ * The scoring of a run's record by an endpoint's scorer: a job on compute after the run, which
+ * names the run as what it scores and reads its record. Its metrics are the run's.
+ */
+function scoringJob(
   x: ExperimentSpec,
   ep: Endpoint,
-  id: string,
-  after: string | undefined,
+  run: string,
   name: string,
-  more: Record<string, unknown>
-): StageJob[] {
-  const shared = {
-    priority: x.priority,
-    ...(x.createdBy ? { createdBy: x.createdBy } : {}),
-  }
-  const props = {
-    ...x.props,
-    git_sha: x.commit,
-    branch: x.branch,
-    endpoint: ep.type,
-    time_limit_s: x.timeLimits[ep.type] ?? ep.timeoutS,
-    ...more,
-  }
-  // what a site fetches; the ref for remotes that refuse fetching by sha
-  const git = (commit: string) => ({ url: x.remote, commit, ref: x.branch })
-  const experiment = { type: "experiment", summary: x.summary, links: x.links }
-  // no scorer: the experiment is the run itself, with a record and no metrics
-  if (!scored(ep))
-    return [
-      {
-        ...shared,
-        ...experiment,
-        id,
-        on: unitOf(ep),
-        ...(after ? { after } : {}),
-        name,
-        props: { ...props, stage: "run", git: git(x.commit) },
-      },
-    ]
-  const run = x.newId()
-  return [
-    {
-      ...shared,
-      id: run,
-      type: "job",
-      on: unitOf(ep),
-      ...(after ? { after } : {}),
-      name: `run: ${name}`.slice(0, 500),
-      props: { ...props, stage: "run", experiment: id, git: git(x.commit) },
+  more: Record<string, unknown> = {}
+): StageJob {
+  return {
+    ...shared(x),
+    id: x.newId(),
+    type: "job",
+    on: COMPUTE,
+    after: run,
+    name: `score: ${name}`.slice(0, 500),
+    links: [scoringLink(run)],
+    props: {
+      ...propsOn(x, ep),
+      ...more,
+      stage: "score",
+      scores: run,
+      record: { job: run },
+      scorer: x.scorer,
+      // a scorer is taken from the commit the job names, never from the experiment's own
+      git: { url: x.remote, commit: x.scorer, ref: x.branch },
     },
-    {
-      ...shared,
-      ...experiment,
-      id,
-      on: COMPUTE,
-      after: run,
-      name,
-      props: {
-        ...props,
-        stage: "score",
-        run,
-        record: { job: run },
-        scorer: x.scorer,
-        git: git(x.scorer),
-      },
-    },
-  ]
+  }
 }
 
 /**
  * The scoring of the run the app put in front of a gated experiment: the same commit, on the
- * gate's kind of unit, judged by the campaign's own scorer for that endpoint. A job beside the
- * experiment, not a stage of it: the experiment doesn't wait on it, and passes or fails without it.
+ * gate's kind of unit, judged by the campaign's own scorer for that endpoint. It scores that run,
+ * not the experiment: the experiment doesn't wait on it, and passes or fails without it.
  */
 export function gateScoring(x: ExperimentSpec, on: Endpoint, gateRun: string): StageJob {
-  return {
-    priority: x.priority,
-    ...(x.createdBy ? { createdBy: x.createdBy } : {}),
-    id: x.newId(),
-    type: "job",
-    on: COMPUTE,
-    after: gateRun,
-    name: `in ${on.type} first: ${x.name}`.slice(0, 500),
-    props: {
-      ...x.props,
-      git_sha: x.commit,
-      branch: x.branch,
-      endpoint: on.type,
-      time_limit_s: x.timeLimits[on.type] ?? on.timeoutS,
-      stage: "score",
-      gate_for: x.id,
-      run: gateRun,
-      record: { job: gateRun },
-      scorer: x.scorer,
-      git: { url: x.remote, commit: x.scorer, ref: x.branch },
-    },
-  }
+  return scoringJob(x, on, gateRun, `in ${on.type} first: ${x.name}`, { gate_for: x.id })
 }

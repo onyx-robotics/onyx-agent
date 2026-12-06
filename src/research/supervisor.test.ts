@@ -93,7 +93,7 @@ test("worker slots are held back only while every endpoint has a backlog", () =>
 })
 
 /** A run with one worker waiting on two experiments, one of which has ended; and a platform that records. */
-function runWithExperimentsOut(cancel?: () => never) {
+function runWithExperimentsOut(cancel?: () => never, more: Record<string, unknown> = {}) {
   const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-stop-")), "run"))
   const cfg = {
     ...researchConfig.parse({
@@ -136,6 +136,7 @@ function runWithExperimentsOut(cancel?: () => never) {
       return { jobs: ids.map((id) => ({ id, state: "ended" })) }
     },
     runnerSync: async () => ({ assign: [], cancel: [], stale: [], rejected: [], nextInMs: 1000 }),
+    ...more,
   } as unknown as OnyxClient
   return { sup: new Supervisor(cfg, run, { onyx }), cancelled }
 }
@@ -150,14 +151,14 @@ test("a run that ends cancels the experiments it still has out; the deadline alo
   expect(cancelled).toEqual([["queued-hypothesis"], ["exp-out"]])
 })
 
-test("an experiment's run and its gate's run are cancelled with it", async () => {
+test("an experiment's scoring and its gate's run are cancelled with it", async () => {
   const { sup, cancelled } = runWithExperimentsOut()
   sup["run"].write("workers/w1/stages.json", {
-    "exp-out": ["its-run", "gate-run"],
+    "exp-out": ["its-scoring", "gate-run"],
     "exp-ended": ["x"],
   })
   await sup["finish"]()
-  expect(cancelled).toEqual([["exp-out", "its-run", "gate-run"]])
+  expect(cancelled).toEqual([["exp-out", "its-scoring", "gate-run"]])
 })
 
 test("a run the user stopped leaves its experiments running for the restart", async () => {
@@ -173,4 +174,65 @@ test("a run whose experiments can't be cancelled still ends", async () => {
   })
   await sup["finish"]()
   expect(cancelled).toEqual([])
+})
+
+/** A platform where an experiment has ended and its scoring is where `scoring` says. */
+function scoredExperiment(scoring: () => Record<string, unknown>) {
+  const jobs: Record<string, () => Record<string, unknown>> = {
+    "exp-out": () => ({ attempt: 1, state: "ended", outcome: "succeeded" }),
+    "its-scoring": scoring,
+  }
+  const items: Record<string, unknown> = {
+    "exp-out": { props: { stage: "run", endpoint: "t.bench", git_sha: "c0ffee" }, metrics: [] },
+    "its-scoring": { props: { scores: "exp-out" }, metrics: [{ property: "t.score", value: 3 }] },
+  }
+  const { sup } = runWithExperimentsOut(undefined, {
+    getJob: async (id: string) => jobs[id]!(),
+    getEntity: async (id: string) => items[id],
+    jobFiles: async () => ({ site: null, dir: null, files: [] }),
+  })
+  sup["run"].write("workers/w1/scorings.json", { "exp-out": "its-scoring" })
+  const seen = new Map<string, number>()
+  return { sup, look: () => sup["siteResult"]("exp-out", "w1", seen) }
+}
+
+test("an experiment is its run; its worker hears of it once its scoring has ended, with the scoring's metrics", async () => {
+  let state = "running"
+  const { sup, look } = scoredExperiment(() => ({
+    state,
+    outcome: state === "ended" ? "succeeded" : null,
+  }))
+  // it has run, and its scoring hasn't ended: not a result yet
+  await look()
+  expect(sup["state"].results["exp-out"]).toBeUndefined()
+  state = "ended"
+  await look()
+  expect(sup["state"].results["exp-out"]).toMatchObject({
+    endpoint: "t.bench",
+    commit: "c0ffee",
+    outcome: "succeeded",
+    metrics: { "t.score": 3 },
+  })
+  expect(sup["state"].results["exp-out"]!.unscored).toBeUndefined()
+})
+
+test("an experiment whose scoring failed comes back failed, saying it ran and why it has no metrics", async () => {
+  const { sup, look } = scoredExperiment(() => ({
+    state: "ended",
+    outcome: "failed",
+    failure: "job",
+    reason: "the scorer exited 2",
+  }))
+  await look()
+  const r = sup["state"].results["exp-out"]!
+  expect(r.outcome).toBe("failed")
+  expect(r.metrics).toEqual({})
+  expect(r.logTail).toContain("It ran, but its scoring failed (job: the scorer exited 2)")
+})
+
+test("an experiment with no scoring is its run alone: not scored, and not waited on", async () => {
+  const { sup, look } = scoredExperiment(() => ({ state: "running", outcome: null }))
+  sup["run"].write("workers/w1/scorings.json", {})
+  await look()
+  expect(sup["state"].results["exp-out"]).toMatchObject({ outcome: "succeeded", unscored: true })
 })

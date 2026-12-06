@@ -17,7 +17,7 @@ import { changedPaths, commitAndPush, measurementOf } from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
-import { experimentJobs, gateScoring, scored } from "./stages"
+import { experimentJobs, gateScoring, scored, scoringOf } from "./stages"
 import { runFromEnv, type ExperimentResult, type RunDir } from "./state"
 
 export interface Board {
@@ -566,10 +566,10 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         if (x.phase !== "done")
           for (const p of e.run.read<string[]>(`workers/${x.task}/pending.json`) ?? [])
             if (!s.results[p]) inFlight++
-      // what the experiment is made of (stages.ts): its run, then its scoring by the endpoint's
-      // scorer when it has one. An endpoint
-      // with a run command runs on this machine's site's compute, which reads the command from
-      // the commit; a site's endpoint, on a unit of its own type
+      // the experiment is its run (stages.ts), with its scoring by the endpoint's scorer, when it
+      // has one, as a job of its own after it. An endpoint with a run command runs on this
+      // machine's site's compute, which reads the command from the commit; a site's endpoint,
+      // on a unit of its own type
       const spec = {
         id,
         endpoint: ep,
@@ -593,8 +593,8 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const jobs = experimentJobs(spec)
       const sent = await e.onyx.submitJobs(jobs)
       // which endpoint each is on, for the supervisor's backpressure (endpoint by endpoint), and
-      // the jobs it's made of besides itself (its run, the gate's run the app put before it), so
-      // a run that ends can cancel all of an experiment and not only its last stage
+      // the jobs around it (its scoring, the gate's run the app put before it), so a run that
+      // ends can cancel all of them and not only the experiment
       e.run.update<Record<string, string>>(`workers/${task}/endpoints.json`, (on) => ({
         ...(on ?? {}),
         [id]: ep.type,
@@ -607,6 +607,13 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         e.run.update<Record<string, string[]>>(`workers/${task}/stages.json`, (of) => ({
           ...(of ?? {}),
           [id]: stages,
+        }))
+      // its scoring, which the supervisor waits for and reads its metrics from
+      const scoring = scoringOf(jobs, id)
+      if (scoring)
+        e.run.update<Record<string, string>>(`workers/${task}/scorings.json`, (of) => ({
+          ...(of ?? {}),
+          [id]: scoring,
         }))
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
       // a gate on the endpoint's kind of unit: the app put the run behind a run of this commit on

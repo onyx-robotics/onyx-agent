@@ -21,68 +21,64 @@ const cfg = researchConfig.parse({
   ],
 })
 const to = { id: "new", scorer: "5c0re", measurement: "m2", branch: "main" }
-const scored = {
+// an experiment's record: its run's props, as it was submitted and as its site ended it
+const experiment = {
   git_sha: "c0ffee",
   endpoint: "arm.sim",
   kind: "measure",
-  stage: "score",
-  run: "run-1",
-  record: { job: "run-1" },
-  scorer: "01d",
+  stage: "run",
   measurement: "m1",
-  git: { url: "x", commit: "01d", ref: "worker/1" },
+  driver: { duration_s: 3 },
+  attempt: 1,
+  git: { url: "x", commit: "c0ffee", ref: "worker/1" },
 }
 
-test("a record is scored again by the measurement as it is now, as a new experiment of the same commit", () => {
-  const job = rescoreJob(
-    { id: "exp", name: "raise kp", props: scored, hypothesis: "hyp" },
-    to,
-    cfg,
-    {}
-  )
-  expect(job).toMatchObject({ id: "new", type: "experiment", on: "onyx.compute", name: "raise kp" })
+test("an experiment is scored again by the measurement as it is now: another scoring of it, not another experiment", () => {
+  const job = rescoreJob({ id: "exp", name: "raise kp", props: experiment }, to, cfg, {}, ["m1"])
+  expect(job).toMatchObject({
+    id: "new",
+    type: "job",
+    on: "onyx.compute",
+    name: "score: raise kp",
+  })
   if (typeof job === "string") throw new Error(job)
   expect(job.after).toBeUndefined() // its run is long over
   expect(job.props).toMatchObject({
     git_sha: "c0ffee",
     stage: "score",
-    record: { job: "run-1" },
+    scores: "exp",
+    record: { job: "exp" },
     scorer: "5c0re",
     measurement: "m2",
-    rescores: "exp",
     git: { url: "git@example.com:a/b.git", commit: "5c0re", ref: "main" },
   })
-  expect(job.links).toEqual([{ rel: "tests", dst: "hyp" }])
-  // again, later: it's still another judging of the first
-  const again = rescoreJob(
-    { id: "new", name: "raise kp", props: job.props },
-    { ...to, id: "newer", measurement: "m3" },
-    cfg,
-    {}
-  )
-  expect(typeof again !== "string" && again.props.rescores).toBe("exp")
+  // what was the run's alone isn't the scoring's
+  expect(job.props.driver).toBeUndefined()
+  expect(job.props.attempt).toBeUndefined()
+  // linked to the experiment it scores; it tests no hypothesis itself
+  expect(job.links).toEqual([{ rel: "used", dst: "exp", props: { role: "scoring" } }])
 })
 
-test("an experiment that wasn't scored is scored from its own record, once its endpoint has a scorer", () => {
-  const props = { git_sha: "c0ffee", endpoint: "arm.sim", stage: "run", measurement: "m2" }
-  const job = rescoreJob({ id: "exp", name: "n", props }, to, cfg, {})
+test("an experiment that wasn't scored is scored once its endpoint has a scorer", () => {
+  const job = rescoreJob({ id: "exp", name: "n", props: experiment }, to, cfg, {})
   expect(typeof job !== "string" && job.props).toMatchObject({
     stage: "score",
-    run: "exp",
+    scores: "exp",
     record: { job: "exp" },
-    rescores: "exp",
   })
   const bare = researchConfig.parse({
     ...cfg,
     endpoints: [{ type: "arm.sim", label: "l", guide: "g.md", site: true }],
   })
-  expect(rescoreJob({ id: "exp", name: "n", props }, to, bare, {})).toContain("no scorer")
+  expect(rescoreJob({ id: "exp", name: "n", props: experiment }, to, bare, {})).toContain(
+    "no scorer"
+  )
 })
 
 test("what can't be scored again says why", () => {
-  const no = (props: Record<string, unknown>) =>
-    rescoreJob({ id: "exp", name: "n", props }, to, cfg, {})
-  expect(no({ endpoint: "bench.cpu", measurement: "m1" })).toContain("no record")
-  expect(no({ ...scored, endpoint: "bench.gone" })).toContain("isn't in the config")
-  expect(no({ ...scored, measurement: "m2" })).toContain("already judged")
+  const no = (props: Record<string, unknown>, judgedBy: string[] = []) =>
+    rescoreJob({ id: "exp", name: "n", props }, to, cfg, {}, judgedBy)
+  expect(no({ ...experiment, endpoint: "bench.gone" })).toContain("isn't in the config")
+  // by the measurement its worker had, or by a rescoring since
+  expect(no(experiment, ["m1", "m2"])).toContain("already judged")
 })
