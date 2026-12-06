@@ -113,7 +113,6 @@ $endpoints
   ],
   "models": { "base": "sonnet", "varop": "sonnet", "worker": "sonnet", "ghost": "haiku" },
   "workers": $workers,
-  "experimentsPerTask": 3,
   "minutes": $minutes
 }
 JSON

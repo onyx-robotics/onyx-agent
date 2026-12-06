@@ -924,7 +924,6 @@ export class Supervisor {
         if (!pending.every((id) => this.state.results[id])) continue
         w.pending = []
         w.experiments.push(...pending)
-        const left = this.cfg.experimentsPerTask - w.experiments.length
         const digest = pending.map((id) => this.describe(this.state.results[id]!)).join("\n\n")
         // the graph as it is now: what others (and earlier runs) have learned since this worker began
         const related = await relatedText(this.onyx, {
@@ -934,9 +933,7 @@ export class Supervisor {
         }).catch(() => "")
         const next = this.past()
           ? "The run's time is up: record your insights and finish now."
-          : left > 0
-            ? "Read the log and the files (open the images), record what this result teaches as insights now, then decide: iterate until the hypothesis is answered, or finish if it is."
-            : `That was the run's ceiling of ${this.cfg.experimentsPerTask} experiments for one hypothesis: record your insights, including what you'd test next and why, and finish.`
+          : "Read the log and the files (open the images), record what this result teaches as insights now, then decide: iterate until the hypothesis is answered, or finish if it is."
         w.nextPrompt = `Your experiment${pending.length === 1 ? " has" : "s have"} ended.\n\n${digest}\n\nTime limit per experiment now: ${limitsText(timeLimits(this.run, this.cfg))}.\n\n${
           related
             ? `Insights in the knowledge graph related to your work now, other workers' included (\`onyx research ask <id> "<question>"\` asks their author):\n${related}\n\n`
