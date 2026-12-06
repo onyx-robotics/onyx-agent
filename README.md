@@ -93,7 +93,7 @@ What your coding agent does in step 2 of the [Quickstart](#quickstart), by hand:
 
    - Name types and metrics `<namespace>.<name>`, and list every metric an endpoint reports (each can have a `label` and `unit`): the run adds the ones your org doesn't have to its registry.
    - An endpoint on a site has `"site": true` instead of a `driver`.
-   - Optional: `capacity` and `timeoutS` per endpoint, `baseBranch`, `experimentsPerTask`, `agent` (`claude`, the default, or `codex`; changing it needs `setup` again) and `models` per role.
+   - Optional: `capacity` and `timeoutS` per endpoint, `baseBranch`, `agent` (`claude`, the default, or `codex`; changing it needs `setup` again) and `models` per role.
 
    Add `.onyx-research/` to `.gitignore`, then commit and push.
 

@@ -49,7 +49,6 @@ cat > "$dir/$task/onyx/research.json" <<JSON
   ],
   "models": { "base": "sonnet", "varop": "sonnet", "worker": "sonnet", "ghost": "haiku" },
   "workers": $workers,
-  "experimentsPerTask": 3,
   "minutes": $minutes
 }
 JSON
