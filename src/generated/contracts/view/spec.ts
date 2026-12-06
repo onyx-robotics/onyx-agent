@@ -68,6 +68,11 @@ export type ViewWhereInput = z.input<typeof viewWhere>
  */
 export const MAX_PINNED = 50
 export const MAX_GROUPS = 64
+/**
+ * A lane group shows every value of its dim up to this many; past it, its `limit` busiest
+ * (ranked by their own count query first: run-view.ts) and the rest as Other.
+ */
+export const BIG_DIM = 300
 export const MAX_LANE_REFS = 16
 export const MAX_LANE_REFS_TOTAL = 400
 export const MAX_CANDIDATE_LANES = 20_000
@@ -103,8 +108,8 @@ export type LaneSub = z.output<typeof laneSub>
 
 /**
  * A lane per value of `dim` among the items matching `where`: the dim's roots, or the children of
- * `parent` (with a lane for items attached to the parent itself). A dim with over 300 values
- * shows its `limit` busiest, the rest as Other (none with `other: false`).
+ * `parent` (with a lane for items attached to the parent itself). A dim with over `BIG_DIM`
+ * values shows its `limit` busiest, the rest as Other (none with `other: false`).
  */
 export const laneGroup = z.object({
   /** shown instead of the conditions */

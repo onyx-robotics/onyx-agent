@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { researchConfig } from "./config"
-import { experimentJobs, gateScoring } from "./stages"
+import { experimentJobs, gateScoring, scoringOf } from "./stages"
 
 const config = (endpoints: Record<string, unknown>[]) =>
   researchConfig.parse({
@@ -49,26 +49,37 @@ test("an endpoint without a scorer isn't scored: its experiment is its run alone
   }
 })
 
-test("an experiment is run, then judged: the experiment is the scoring of the run's record", () => {
-  const [run, exp, ...rest] = jobsOf(
+test("an experiment is its run; its scoring is a job of its own after it, which names it and is linked to it", () => {
+  const [exp, score, ...rest] = jobsOf(
     [{ type: "arm.sim", site: true, scorer: "python judge.py" }],
     "arm.sim"
   )
   expect(rest).toEqual([])
-  // the run: a plain job on the driver's unit, at the commit under test, linked to nothing
-  expect(run).toMatchObject({ id: "new-1", type: "job", on: "arm.sim" })
-  expect(run!.links).toBeUndefined()
-  expect(run!.props).toMatchObject({ stage: "run", experiment: "exp", git: { commit: "c0ffee" } })
-  // the experiment: after it, on compute, from the commit the scorer is taken from
-  expect(exp).toMatchObject({ id: "exp", type: "experiment", on: "onyx.compute", after: "new-1" })
-  expect(exp!.props).toMatchObject({
+  // the experiment: on the driver's unit, at the commit under test, testing the hypothesis
+  expect(exp).toMatchObject({ id: "exp", type: "experiment", on: "arm.sim", name: "raise kp" })
+  expect(exp!.after).toBeUndefined()
+  expect(exp!.props).toMatchObject({ stage: "run", git: { commit: "c0ffee" } })
+  expect(exp!.props.record).toBeUndefined()
+  expect(exp!.links).toEqual([{ rel: "tests", dst: "hyp" }])
+  // its scoring: after it, on compute, from the commit the scorer is taken from
+  expect(score).toMatchObject({
+    id: "new-1",
+    type: "job",
+    on: "onyx.compute",
+    after: "exp",
+    name: "score: raise kp",
+  })
+  expect(score!.props).toMatchObject({
     stage: "score",
-    run: "new-1",
-    record: { job: "new-1" },
+    scores: "exp",
+    record: { job: "exp" },
     git_sha: "c0ffee",
     git: { commit: "ba5e", ref: "worker/1" },
   })
-  expect(exp!.links).toEqual([{ rel: "tests", dst: "hyp" }])
+  // linked to what it scores, and to nothing the experiment is: it tests no hypothesis itself
+  expect(score!.links).toEqual([{ rel: "used", dst: "exp", props: { role: "scoring" } }])
+  expect(scoringOf([exp!, score!], "exp")).toBe("new-1")
+  expect(scoringOf([exp!], "exp")).toBeNull()
 })
 
 test("a gate isn't the campaign's to set: an admin sets it, and the app applies it", () => {
@@ -80,7 +91,7 @@ test("a gate isn't the campaign's to set: an admin sets it, and the app applies 
   ).toThrow("an admin sets it")
 })
 
-test("the run in front of a gated experiment is scored by the campaign's scorer for that endpoint, beside the experiment", () => {
+test("the run in front of a gated experiment is scored by the campaign's scorer for that endpoint, beside the experiment: it scores that run", () => {
   const cfg = config([
     { type: "arm.real", site: true, scorer: "python judge.py" },
     { type: "arm.sim", site: true, scorer: "python judge.py", timeoutS: 90 },
@@ -103,9 +114,11 @@ test("the run in front of a gated experiment is scored by the campaign's scorer 
   )
   // a plain job after the app's run on the gate's kind: nothing waits on it
   expect(job).toMatchObject({ id: "sim-score", type: "job", on: "onyx.compute", after: "gate-run" })
+  expect(job.links).toEqual([{ rel: "used", dst: "gate-run", props: { role: "scoring" } }])
   expect(job.props).toMatchObject({
     stage: "score",
     endpoint: "arm.sim",
+    scores: "gate-run",
     record: { job: "gate-run" },
     gate_for: "exp",
     time_limit_s: 90,

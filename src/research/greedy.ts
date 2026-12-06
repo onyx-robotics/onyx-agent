@@ -21,7 +21,7 @@ import { addWorktree, commitAndPush, ensureClone, git, resolveCommit } from "./g
 import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
 import { preflight } from "./preflight"
 import { ensureSiteFor } from "./site"
-import { experimentJobs } from "./stages"
+import { experimentJobs, scoringOf } from "./stages"
 import { baseSession } from "./state"
 import { runDirFor } from "./supervisor"
 
@@ -140,26 +140,38 @@ export async function runGreedy(cfgPath: string, argv: string[]) {
       newId: () => onyx.newId(),
     })
     await onyx.submitJobs(jobs)
-    const waited = await waitForJob(onyx, id, ep.timeoutS, { log })
-    if ("failed" in waited) {
-      // given up on: its run (a job of its own when the endpoint is scored) is stopped too
+    // the experiment (its run), then its scoring when the endpoint has a scorer: a job of its
+    // own after it, which carries the metrics (stages.ts)
+    const scoring = scoringOf(jobs, id)
+    const giveUp = async (why: string): Promise<never> => {
       const others = jobs.map((j) => j.id).filter((j) => j !== id)
-      if (others.length) await onyx.cancelJobs(others, waited.failed).catch(() => undefined)
-      throw new Error(waited.failed)
+      if (others.length) await onyx.cancelJobs(others, why).catch(() => undefined)
+      throw new Error(why)
     }
-    const { job } = waited
+    const ran = await waitForJob(onyx, id, ep.timeoutS, { log })
+    if ("failed" in ran) return giveUp(ran.failed)
+    let job = ran.job
+    /** the job that says how it went: its scoring, once that ran */
+    let last = id
+    if (scoring && job.outcome === "succeeded") {
+      const judged = await waitForJob(onyx, scoring, ep.timeoutS, { log })
+      if ("failed" in judged) return giveUp(judged.failed)
+      job = judged.job
+      last = scoring
+    }
     // its metrics are recorded a moment after its end is visible
     let metrics: Record<string, number> = {}
     for (let look = 0; look < 5 && !Object.keys(metrics).length; look++) {
       if (look) await Bun.sleep(2000)
-      const item = (await onyx.getEntity(id)) as {
+      const item = (await onyx.getEntity(last)) as {
         metrics?: { property: string; value: number }[]
       }
       metrics = Object.fromEntries((item.metrics ?? []).map((m) => [m.property, m.value]))
-      if (job.outcome !== "succeeded") break
+      if (job.outcome !== "succeeded" || last === id) break
     }
-    // its log, in the folder the site says holds the experiment's files (this machine's site)
-    const { dir } = await onyx.jobFiles(id)
+    // its log, in the folder the site says holds the job's files (this machine's site): the
+    // scoring's when it was scored, else the run's
+    const { dir } = await onyx.jobFiles(last)
     const logPath = dir ? join(dir, "_onyx", "driver.log") : null
     const tail = logPath && existsSync(logPath) ? readFileSync(logPath, "utf8").slice(-4000) : ""
     return { ok: job.outcome === "succeeded" && metric.key in metrics, metrics, tail }

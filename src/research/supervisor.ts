@@ -806,8 +806,8 @@ export class Supervisor {
   private async cancelExperiments() {
     const out = this.inFlightExperiments().map((e) => e.id)
     if (!out.length) return
-    // an experiment is its last stage's job: its run (and a gate's run before that) are jobs of
-    // their own, which go on at their sites unless they're cancelled too (tools.ts notes them)
+    // an experiment's scoring (and a gate's run before it) are jobs of their own, which go on at
+    // their sites unless they're cancelled too (tools.ts notes them)
     const ids = [...out]
     for (const w of Object.values(this.state.workers)) {
       const stages = this.run.read<Record<string, string[]>>(`workers/${w.task}/stages.json`) ?? {}
@@ -1125,7 +1125,6 @@ export class Supervisor {
         if (!pending.every((id) => this.state.results[id])) continue
         w.pending = []
         w.experiments.push(...pending)
-        const left = this.cfg.experimentsPerTask - w.experiments.length
         const digest = pending.map((id) => this.describe(this.state.results[id]!)).join("\n\n")
         // the graph as it is now: what others (and earlier runs) have learned since this worker began
         const related = await relatedText(this.onyx, {
@@ -1135,9 +1134,7 @@ export class Supervisor {
         }).catch(() => "")
         const next = this.past()
           ? "The run's time is up: record your insights and finish now."
-          : left > 0
-            ? "Read the log and the files (open the images), record what this result teaches as insights now, then decide: iterate until the hypothesis is answered, or finish if it is."
-            : `That was the run's ceiling of ${this.cfg.experimentsPerTask} experiments for one hypothesis: record your insights, including what you'd test next and why, and finish.`
+          : "Read the log and the files (open the images), record what this result teaches as insights now, then decide: iterate until the hypothesis is answered, or finish if it is."
         w.nextPrompt = `Your experiment${pending.length === 1 ? " has" : "s have"} ended.\n\n${digest}\n\nTime limit per experiment now: ${limitsText(timeLimits(this.run, this.cfg))}.\n\n${
           related
             ? `Insights in the knowledge graph related to your work now, other workers' included (\`onyx research ask <id> "<question>"\` asks their author):\n${related}\n\n`
@@ -1222,24 +1219,33 @@ export class Supervisor {
       reason: string | null
     }
     if (job.state !== "ended") return
-    const item = (await this.onyx.getEntity(id)) as {
-      props: Record<string, unknown>
-      metrics: { property: string; value: number }[]
-    }
+    const item = (await this.onyx.getEntity(id)) as { props: Record<string, unknown> }
     const props = item.props ?? {}
-    // what the site reported goes back to the worker: its metrics, and, from a driver that sends
-    // them as props, numbers the registry doesn't declare (`results`) and its log's end
-    // (`log_tail`); and its files, downloaded from the site for the worker to read, its log among them
-    const metrics: Record<string, number> = {}
-    const results = props.results
-    if (results && typeof results === "object")
-      for (const [k, v] of Object.entries(results))
-        if (typeof v === "number" && Number.isFinite(v)) metrics[k] = v
-    for (const m of item.metrics ?? []) metrics[m.property] = m.value
-    const ok = job.outcome === "succeeded"
+    const ranOk = job.outcome === "succeeded"
+    // the experiment is its run (stages.ts). Its scoring is a job of its own after it, noted when
+    // it was submitted (tools.ts): the worker hears of the experiment once that has ended too.
+    // One with no scoring isn't scored: its endpoint has no scorer
+    const scoringId =
+      this.run.read<Record<string, string>>(`workers/${task}/scorings.json`)?.[id] ?? null
+    const unscored = scoringId === null
+    const scoring = scoringId && ranOk ? await this.scoringOf(scoringId) : null
+    if (scoringId && ranOk && !scoring?.ended) return
     // the end can be visible a moment before the fold records its results: look again a few times
     const looks = (seen.get(id) ?? 0) + 1
     seen.set(id, looks)
+    // what the scoring reported is the experiment's metrics: a success without any waits for them
+    // (a scoring that failed judged nothing, whatever it reported before it did)
+    const metrics: Record<string, number> =
+      scoring?.outcome === "succeeded" ? { ...scoring.metrics } : {}
+    if (scoring?.outcome === "succeeded" && !Object.keys(metrics).length) {
+      const since = (seen.get(`${id}:score`) ?? 0) + 1
+      seen.set(`${id}:score`, since)
+      if (since < SITE_METRIC_LOOKS) return
+    }
+    seen.delete(`${id}:score`)
+    // how it ended, for the worker: as its run did, and as its scoring did when that ran
+    const outcome = scoring ? scoring.outcome : job.outcome
+    const ok = outcome === "succeeded"
     const listed = await this.onyx.jobFiles(id).catch((e: Error) => {
       this.log(`experiment ${short(id)}: its files: ${e.message}`)
       return { site: null, dir: null, files: [] } as JobFiles
@@ -1249,12 +1255,11 @@ export class Supervisor {
     const local = (l: JobFiles) =>
       l.site !== null && l.site.id === this.siteId && l.dir !== null ? l.dir : null
     const here = local(listed)
-    // a site's files are listed as soon as it ends, but its metrics only once the fold records
-    // them: a success without metrics waits for them (a driver that sends none waits it out)
-    // (one that isn't scored has none to wait for: its endpoint has no scorer, stages.ts)
-    const unscored = props.stage === "run"
-    if (ok && !unscored && !Object.keys(metrics).length && looks < SITE_METRIC_LOOKS) return
-    const why = ok ? "" : `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
+    const why = !ranOk
+      ? `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
+      : scoring && !ok
+        ? `It ran, but its scoring failed (${scoring.why}), so it has no metrics. What the run left is here; the scoring's log is score/${SITE_LOG}.`
+        : ""
     const filesDir = join(this.experimentsDir(task), short(id))
     const into = async (job: string, l: JobFiles | null, sub: string) => {
       l ??= await this.onyx.jobFiles(job).catch(() => ({ site: null, dir: null, files: [] }))
@@ -1263,15 +1268,10 @@ export class Supervisor {
       const got = at ? copyFiles(at, dir) : await this.download(job, l.files, dir)
       return got.map((f) => (sub ? `${sub}/${f}` : f))
     }
-    // an experiment in stages (stages.ts): what its run left, the record, is the experiment's
-    // files, with its scoring's beside them (score/)
-    const run = typeof props.run === "string" ? props.run : null
     // its run's kind of unit may be gated (docs/jobs.md, "Gates"): the app then put the run
     // behind a run of the same commit on the gate's kind, and says which on the run. That run's
-    // scoring, when the campaign has that endpoint, is this run's own job (tools.ts)
-    // (an experiment that isn't scored is its own run)
-    const ranAs = run ?? (unscored ? id : null)
-    const gate = ranAs ? await this.gateOf(ranAs).catch(() => null) : null
+    // scoring, when the campaign has that endpoint, is a job of this run's own (tools.ts)
+    const gate = await this.gateOf(id).catch(() => null)
     const simScoring = gate
       ? (this.run.read<Record<string, string>>(`workers/${task}/sims.json`)?.[id] ?? null)
       : null
@@ -1305,9 +1305,10 @@ export class Supervisor {
       }
     }
     seen.delete(id)
-    const files = run
-      ? [...(await into(run, null, "")), ...(await into(id, listed, "score"))]
-      : await into(id, listed, "")
+    // what the run left, the record, is the experiment's files, with its scoring's beside them
+    // (score/)
+    const files = await into(id, listed, "")
+    if (scoringId && scoring) files.push(...(await into(scoringId, null, "score")))
     let gateLine = ""
     if (gate) {
       files.push(...(await into(gate.run, null, "gate")))
@@ -1315,24 +1316,24 @@ export class Supervisor {
       if (gate.failed)
         gateLine = `IT DID NOT RUN ON ${String(props.endpoint)}: everything for ${String(props.endpoint)} first runs on ${gate.on}, and this commit's run there failed, so nothing was sent to ${String(props.endpoint)}. Why: ${gate.why}. What it did on ${gate.on} is in gate/ (its log is gate/${SITE_LOG}).\n`
     }
-    // the log that says what happened: the stage that failed, when the experiment ended with what
-    // it waited on; else its own (its scoring's, for one that's scored)
-    const waited = !ok && (job.reason ?? "").startsWith("what it waited on")
-    const logs = waited
-      ? [...(gate?.failed ? [] : run ? [SITE_LOG] : []), `gate/${SITE_LOG}`]
-      : [run ? `score/${SITE_LOG}` : SITE_LOG]
+    // the log that says what happened: the gate's run's, when the experiment ended with what it
+    // waited on; its scoring's, when that ran; else its own
+    const waited = !ranOk && (job.reason ?? "").startsWith("what it waited on")
+    const logs = waited ? [`gate/${SITE_LOG}`] : [scoring ? `score/${SITE_LOG}` : SITE_LOG]
     const logAt = logs.find((f) => files.includes(f))
     const log = logAt ? readFileSync(join(filesDir, logAt), "utf8") : ""
-    const ran = runFacts(join(filesDir, RUN_FILE), ranAs !== null)
+    const ran = runFacts(join(filesDir, RUN_FILE), true)
+    // a driver may send its log's end with the run: that's the run's, so not when a scoring says more
     const tail =
-      gateLine + (typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log)
+      gateLine +
+      (!scoring && typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log)
     this.state.results[id] = {
       id,
       task,
       endpoint: String(props.endpoint ?? "a site's endpoint"),
       commit: String(props.git_sha ?? ""),
-      status: job.outcome,
-      outcome: job.outcome,
+      status: outcome,
+      outcome,
       metrics,
       kind: String(props.kind ?? "measure"),
       ...(typeof props.measurement === "string" ? { measurement: props.measurement } : {}),
@@ -1346,7 +1347,7 @@ export class Supervisor {
     }
     this.save()
     this.log(
-      `experiment ${short(id)} ended on ${here ? "this machine's site" : (listed.site?.name ?? "a site")}: ${job.outcome} ${JSON.stringify(metrics)}, ${files.length} files`
+      `experiment ${short(id)} ended on ${here ? "this machine's site" : (listed.site?.name ?? "a site")}: ${outcome} ${JSON.stringify(metrics)}, ${files.length} files`
     )
   }
 
@@ -1373,7 +1374,7 @@ export class Supervisor {
     }
   }
 
-  /** A scoring beside an experiment (a gate run's): whether it has ended, and its metrics. */
+  /** A scoring (an experiment's, or a gate run's): whether it has ended, how, and its metrics. */
   private async scoringOf(id: string) {
     const job = (await this.onyx.getJob(id)) as {
       state: string

@@ -1,18 +1,18 @@
 /**
  * Scoring a run's kept records again (docs/stages.md): `onyx research rescore <config>`.
  *
- * An experiment is two jobs: its run, which leaves a record on the
- * site, and the scoring of that record (stages.ts). So when the measurement changes, the records
- * needn't be made again: each is scored by the measurement as it is now on the base branch, as a
- * new experiment of the same hypothesis and commit. What was measured before stays as it was,
- * with the measurement it had, and the new results compare with each other.
+ * An experiment is its run, which leaves a record on the site; its scoring is a job of its own
+ * that reads that record (stages.ts). So when the measurement changes, the records needn't be made
+ * again, and no new experiment is: each experiment gets another scoring, by the measurement as it
+ * is now on the base branch. The experiment's record then carries the new scores as its current
+ * ones; every scoring keeps what it found, with the measurement it had.
  */
 import { loadConfig, type LoadedConfig } from "./config"
 import { ensureClone, measurementOf, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
 import { sideClient, signIn } from "./platform"
 import { COMPUTE, ensureSite } from "./site"
-import { scored, type StageJob } from "./stages"
+import { scored, scoringLink, type StageJob } from "./stages"
 import type { ExperimentResult, RunState } from "./state"
 import { runDirFor, slug } from "./supervisor"
 
@@ -21,49 +21,42 @@ export interface Scored {
   id: string
   name: string
   props: Record<string, unknown>
-  /** the hypothesis it tests, when the run knows */
-  hypothesis?: string
 }
 
 /**
- * The job that scores an experiment's record again, or why there's none: it wasn't scored from a
- * record (its endpoint judged itself), its endpoint has no scorer now, or it was already judged by
- * this measurement.
+ * The job that scores an experiment again, or why there's none: its endpoint isn't in the config
+ * or has no scorer now, or it was already judged by this measurement.
  */
 export function rescoreJob(
   x: Scored,
   to: { id: string; scorer: string; measurement: string; branch: string },
   cfg: Pick<LoadedConfig, "endpoints" | "remote">,
-  limits: Record<string, number>
+  limits: Record<string, number>,
+  /** the measurements it has been judged by already */
+  judgedBy: string[] = []
 ): StageJob | string {
-  // the job that left the record: its run, or itself when it wasn't scored (stages.ts)
-  const unscored = x.props.stage === "run"
-  const run = unscored ? x.id : x.props.run
-  if (typeof run !== "string") return "it has no record: its endpoint judged itself"
   const ep = cfg.endpoints.find((e) => e.type === x.props.endpoint)
   if (!ep) return `${String(x.props.endpoint)} isn't in the config now`
   if (!scored(ep)) return `${ep.type} has no scorer`
-  if (!unscored && x.props.measurement === to.measurement)
-    return "already judged by this measurement"
-  const { git: _, record: __, scorer: ___, rescores: ____, ...kept } = x.props
+  if (judgedBy.includes(to.measurement)) return "already judged by this measurement"
+  // what the experiment says of itself, but for what was its run's alone
+  const { git: _, stage: __, driver: ___, attempt: ____, log_tail: _____, ...kept } = x.props
   return {
     id: to.id,
-    type: "experiment",
+    type: "job",
     on: COMPUTE,
-    name: x.name,
+    name: `score: ${x.name}`.slice(0, 500),
+    links: [scoringLink(x.id)],
     props: {
       ...kept,
       stage: "score",
-      run,
-      record: { job: run },
+      scores: x.id,
+      record: { job: x.id },
       scorer: to.scorer,
       measurement: to.measurement,
-      // the experiment this is another judging of, and of whichever it was one of before
-      rescores: typeof x.props.rescores === "string" ? x.props.rescores : x.id,
       time_limit_s: limits[ep.type] ?? ep.timeoutS,
       git: { url: cfg.remote, commit: to.scorer, ref: to.branch },
     },
-    ...(x.hypothesis ? { links: [{ rel: "tests", dst: x.hypothesis }] } : {}),
   }
 }
 
@@ -88,6 +81,8 @@ export async function rescore(cfgPath: string): Promise<number> {
   const limits = timeLimits(run, cfg)
 
   const before = Object.values(state.results) as ExperimentResult[]
+  // what each experiment was scored by again, in earlier rescorings of this run
+  const rescored = run.read<Record<string, string[]>>("rescored.json") ?? {}
   const sent: { was: ExperimentResult; id: string }[] = []
   const jobs: StageJob[] = []
   for (const was of before) {
@@ -98,15 +93,12 @@ export async function rescore(cfgPath: string): Promise<number> {
     }
     const item = (await onyx.getEntity(was.id)) as { name: string; props: Record<string, unknown> }
     const job = rescoreJob(
-      {
-        id: was.id,
-        name: item.name,
-        props: item.props ?? {},
-        hypothesis: state.workers[was.task]?.hypothesis,
-      },
+      { id: was.id, name: item.name, props: item.props ?? {} },
       { id: onyx.newId(), scorer, measurement, branch: cfg.baseBranch },
       cfg,
-      limits
+      limits,
+      // by the measurement its worker had, when it was scored then, and by any rescoring since
+      [...(was.unscored ? [] : [was.measurement ?? ""]), ...(rescored[was.id] ?? [])]
     )
     if (typeof job === "string") console.log(`${was.id.slice(-8)}  skipped: ${job}`)
     else {
@@ -120,7 +112,7 @@ export async function rescore(cfgPath: string): Promise<number> {
   }
   for (let i = 0; i < jobs.length; i += 200) await onyx.submitJobs(jobs.slice(i, i + 200))
   console.error(
-    `scoring ${jobs.length} record(s) again by measurement ${measurement} (${cfg.baseBranch} at ${scorer.slice(0, 10)})`
+    `scoring ${jobs.length} experiment(s) again by measurement ${measurement} (${cfg.baseBranch} at ${scorer.slice(0, 10)})`
   )
   let failed = 0
   for (const { was, id } of sent) {
@@ -143,6 +135,11 @@ export async function rescore(cfgPath: string): Promise<number> {
       await Bun.sleep(1000)
     }
     if (job.outcome !== "succeeded") failed++
+    else
+      run.update<Record<string, string[]>>("rescored.json", (of) => ({
+        ...(of ?? {}),
+        [was.id]: [...new Set([...((of ?? {})[was.id] ?? []), measurement])],
+      }))
     console.log(
       `${was.id.slice(-8)} -> ${id.slice(-8)}  @${was.commit.slice(0, 10)}  ${numbers(was.metrics)}  ->  ${
         job.outcome === "succeeded"

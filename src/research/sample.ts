@@ -35,6 +35,7 @@ import { ensureClone, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
 import { sideClient, signIn } from "./platform"
 import { COMPUTE, ensureSite } from "./site"
+import { scoringLink } from "./stages"
 import { downloadFiles, runDirFor, runFacts, slug } from "./supervisor"
 
 type Endpoint = LoadedConfig["endpoints"][number]
@@ -256,13 +257,14 @@ export async function score(cfgPath: string, argv: string[]): Promise<number> {
       type: "job",
       on: COMPUTE,
       name: `scorer check: ${ep.type}`,
+      links: [scoringLink(sampled)],
       props: {
         // a scoring, as an experiment's is (stages.ts), of the sample's record
         stage: "score",
         sample: true,
         endpoint: ep.type,
         packet: o.packet ?? null,
-        run: sampled,
+        scores: sampled,
         record: { job: sampled },
         scorer: commit,
         git_sha: commit,
