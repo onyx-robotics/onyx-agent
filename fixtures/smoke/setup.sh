@@ -48,7 +48,6 @@ cat > "$dir/smoke/onyx/research.json" <<JSON
   "agent": "$agent",
   "models": $models,
   "workers": $workers,
-  "experimentsPerTask": 2,
   "minutes": $minutes
 }
 JSON
