@@ -1,12 +1,14 @@
 /**
  * The supervisor (docs/research.md, "The queue"): plain code on the user's machine. It sets a
- * run up (the base agent studies the repository), then is two runners in one (docs/jobs.md): one
- * offering worker slots, which runs a worker's turn for each worker_task it's given, and one
- * offering the project's endpoints, which runs experiments. Between them it wakes the var-op, and
- * puts a worker whose experiments have ended back in the queue for its next turn.
+ * run up (the base agent studies the repository), then is a runner (docs/jobs.md) offering worker
+ * slots, which runs a worker's turn for each worker_task it's given. It runs no experiment: those
+ * run on a site, this machine's own (site.ts: started here, for the endpoints with a driver
+ * command) or another machine's, and their results are read from the platform. Between turns it
+ * wakes the var-op, and puts a worker whose experiments have ended back in the queue.
  */
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -15,9 +17,13 @@ import {
   writeFileSync,
 } from "node:fs"
 import { hostname } from "node:os"
-import { dirname, join, normalize } from "node:path"
+import { dirname, join, normalize, relative } from "node:path"
 
-import { JOB_PRIORITY_MAX, type RunnerAssignment } from "../generated/contracts/contracts"
+import {
+  JOB_PRIORITY_MAX,
+  type JobFiles,
+  type RunnerAssignment,
+} from "../generated/contracts/contracts"
 import type { OnyxClient } from "../sdk"
 
 import { readOnlyTools, runAgent, workerTools } from "./agents"
@@ -28,11 +34,19 @@ import {
   type ResearchConfig,
   vocabularyOf,
 } from "./config"
-import { addWorktree, checkout, ensureClone, resolveCommit } from "./git"
+import { addWorktree, ensureClone, resolveCommit } from "./git"
 import { limitsText, setTimeLimit, timeLimits } from "./limits"
-import { agentItem, client, RENEW_EVERY_MS, renewRunKey, upsert } from "./platform"
+import {
+  agentItem,
+  client,
+  RENEW_EVERY_MS,
+  renewRunKey,
+  runnerClient,
+  signIn,
+  upsert,
+} from "./platform"
 import { preflight } from "./preflight"
-import { basePrompt, varopPrompt, workerPrompt } from "./prompts"
+import { basePrompt, gateText, varopPrompt, workerPrompt } from "./prompts"
 import {
   baseSession,
   type ExperimentResult,
@@ -42,9 +56,10 @@ import {
   type WorkerState,
 } from "./state"
 import { selfCommand, shellQuote } from "./self"
+import { COMPUTE, ensureSite, ensureSiteFor, needsOwnSite, siteSlotsNow, siteWatch } from "./site"
 import { boardText, relatedText, type Board } from "./tools"
 
-const slug = (s: string) =>
+export const slug = (s: string) =>
   s
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -69,23 +84,61 @@ const VAROP_NOTES_MS = 3 * 60_000
  * board are its memory from one wake to the next.
  */
 const JOURNAL_LINES = 40
-/** experiments in flight, in multiples of the endpoints' capacity, past which slots take no turn */
-const EXPERIMENT_BACKLOG = 2
+/** an endpoint's experiments in flight, in multiples of what it runs at once, at which it has a backlog */
+export const EXPERIMENT_BACKLOG = 2
+/** how often this machine's site is asked whether it's still there (a status read) */
+const SITE_CHECK_MS = 90_000
 const LOG_TAIL = 6_000
 /** how often a site's experiments are looked up, and how many looks an end gets for its metrics */
 const SITE_POLL_MS = 3_000
 const SITE_METRIC_LOOKS = 5
+/**
+ * how long an experiment that has ended waits for the scoring of its gate run, which is beside it
+ * and can still be in line: twice that scoring's time limit, and at least this. A worker is told
+ * of an experiment once every job of it has ended; past this, it's told that one hadn't
+ */
+const SIM_SCORING_WAIT_MS = 10 * 60_000
 /** a site's experiment's files are downloaded for its worker up to these sizes (bytes) */
 const SITE_FILE_MAX = 20 * 1024 * 1024
 const SITE_FILES_MAX = 100 * 1024 * 1024
 /** the log a site's driver keeps beside a job's own files */
 const SITE_LOG = "_onyx/driver.log"
+/** how a run went, as the site says in its record */
+const RUN_FILE = "_onyx/run.json"
 /** how much of a worker's end-of-turn message the var-op is shown */
 const TURN_NOTE_MAX = 2_000
 /** how many related insights from the graph a resumed worker is shown */
 const RELATED_ON_RESUME = 6
 /** a worker's next turn goes ahead of every new hypothesis (theirs are the var-op's, far lower) */
 const TURN_PRIORITY = JOB_PRIORITY_MAX
+
+/**
+ * How many experiments an endpoint really runs at once: one this machine's site runs (a `driver`
+ * command) no more than the site has slots, whatever capacity it declares; another machine's, what
+ * it declares.
+ */
+export const effectiveCapacity = (ep: { site: boolean; capacity: number }, siteSlots: number) =>
+  ep.site ? ep.capacity : Math.max(1, Math.min(ep.capacity, siteSlots))
+
+/**
+ * Backpressure, endpoint by endpoint: one has a backlog once its experiments in flight (queued or
+ * running) number EXPERIMENT_BACKLOG times what it runs at once. Worker slots are held back only
+ * while every endpoint has one (`holding`): a worker can still use an endpoint with room, so a
+ * line at a slow simulator doesn't idle the workers a quick analysis endpoint could serve. `why`
+ * says each endpoint's line, for the log.
+ */
+export function backpressure(
+  endpoints: { type: string; site: boolean; capacity: number }[],
+  inFlight: Record<string, number>,
+  siteSlots: number
+): { holding: boolean; why: string } {
+  const lines = endpoints.map((e) => {
+    const n = inFlight[e.type] ?? 0
+    const at = effectiveCapacity(e, siteSlots)
+    return { full: n >= EXPERIMENT_BACKLOG * at, say: `${e.type} ${n} in flight for ${at} at once` }
+  })
+  return { holding: lines.every((l) => l.full), why: lines.map((l) => l.say).join(", ") }
+}
 
 export function runDirFor(cfg: LoadedConfig) {
   return new RunDir(join(cfg.root, ".onyx-research", slug(cfg.name)))
@@ -123,9 +176,31 @@ export function writeShim(run: RunDir, self = selfCommand()) {
 
 // ---------------------------------------------------------------- setup
 
+/** The gates on this config's endpoints, as the app has them now (none if it can't say). */
+async function gatesOf(onyx: OnyxClient, cfg: ResearchConfig) {
+  const { gates } = await onyx.listGates().catch(() => ({ gates: [] }))
+  return gates.filter((g) => cfg.endpoints.some((e) => e.type === g.type))
+}
+
 /** The config's endpoint types and metrics, in the org's registry (what's there stays as it is). */
 async function declareVocabulary(onyx: OnyxClient, cfg: ResearchConfig, log: (m: string) => void) {
-  const { added } = await onyx.extendRegistry(vocabularyOf(cfg))
+  const mine = vocabularyOf(cfg)
+  // and compute, which every experiment's scoring runs on: a site that offers it (its slots) is
+  // refused by an org that doesn't have the type, and only a personal site's making declares it
+  const { added } = await onyx.extendRegistry({
+    ...mine,
+    types: [
+      ...mine.types,
+      {
+        key: COMPUTE,
+        kind: "asset" as const,
+        parent: "research_endpoint",
+        label: "Compute",
+        description:
+          "Compute for research experiments: a slot on a computer. It runs an experiment's endpoint, and its scoring, the way the experiment's commit says, in its onyx/research.json.",
+      },
+    ],
+  })
   if (added.length) log(`added to the org's registry: ${added.join(", ")}`)
   return added
 }
@@ -189,7 +264,7 @@ export async function setup(cfgPath: string) {
   )
   const r = await runAgent({
     agent: cfg.agent,
-    prompt: basePrompt(cfg),
+    prompt: basePrompt(cfg, await gatesOf(onyx, cfg)),
     model: modelFor(cfg, "base"),
     cwd: repo,
     env: agentEnv(run, cfg, base),
@@ -211,7 +286,14 @@ export class Supervisor {
   private state: RunState
   /** the SDK with the run's current key (renewed in the run's directory) */
   private get onyx(): OnyxClient {
-    return client(this.run.dir)
+    return this.opts.onyx ?? client(this.run.dir, slug(this.cfg.name))
+  }
+  /**
+   * the SDK with the run's runner key, which claims the run's jobs and reports their ends: kept
+   * where the run's agents can't read it, and the only key of the run's that can
+   */
+  private get runnerOnyx(): OnyxClient {
+    return this.opts.onyx ?? runnerClient(this.run.dir, slug(this.cfg.name))
   }
   private readonly repo: string
   private readonly journal = new Map<string, HeldJob>()
@@ -232,14 +314,21 @@ export class Supervisor {
   /** the queue's new hypotheses were cancelled at the deadline: slots now only take later turns */
   private queueClosed = false
   private readonly instance = `research-${hostname()}`
-  /** the experiments it's running itself: their process groups */
-  private readonly procs = new Set<number>()
+  /** how many experiments this machine's site runs at a time, for the endpoints with a driver command (0: none) */
+  private siteSlots = 0
+  /** this machine's site, as the app knows it: its experiments' files are on this disk */
+  private siteId: string | null = null
+  /** worker slots are held back, every endpoint having a backlog: said once when it starts and ends */
+  private holding = false
 
   constructor(
     private readonly cfg: LoadedConfig,
     private readonly run: RunDir,
-    /** resumed with this many minutes more to propose (`onyx research run --minutes`) */
-    private readonly opts: { minutes?: number } = {}
+    /**
+     * minutes: resumed with this many more to propose (`onyx research run --minutes`); onyx: the
+     * platform, in place of the run's keys' clients (tests)
+     */
+    private readonly opts: { minutes?: number; onyx?: OnyxClient } = {}
   ) {
     this.state = run.state()
     this.repo = run.path("repo")
@@ -278,10 +367,7 @@ export class Supervisor {
       // a run from before the journal was kept: its unfinished workers are what it held
       const open = Object.values(this.state.workers).filter((w) => w.phase !== "done")
       held = Object.fromEntries(
-        open.map((w, i) => [
-          w.task,
-          { attempt: w.attempt, kind: "task" as const, unit: `worker-${i + 1}` },
-        ])
+        open.map((w, i) => [w.task, { attempt: w.attempt, unit: `worker-${i + 1}` }])
       )
     }
     const all = Object.entries(held)
@@ -295,12 +381,8 @@ export class Supervisor {
     const entries = all.filter(([, h]) => !h.report)
     for (const [id, h] of entries) this.hold(id, h)
     for (const [id, h] of entries) {
-      const carry =
-        h.kind === "experiment"
-          ? this.runExperiment({ id, unit: h.unit, props: h.props ?? {} })
-          : this.resumeWorker(id, h)
-      this.track(carry).catch((e: Error) => {
-        this.log(`${h.kind} ${short(id)} couldn't resume: ${e.message}`)
+      this.track(this.resumeWorker(id, h)).catch((e: Error) => {
+        this.log(`turn ${short(id)} couldn't resume: ${e.message}`)
         this.end(id, "failed", {
           failure: "infra",
           reason: `couldn't resume: ${e.message}`.slice(0, 900),
@@ -361,6 +443,9 @@ export class Supervisor {
       related,
       ...(w.measurement ? { measurement: this.cfg.measurement } : {}),
       limits: timeLimits(this.run, this.cfg),
+      gates: (await gatesOf(this.onyx, this.cfg))
+        .map((g) => `- \`${g.type}\`:${gateText([g], g.type)}`)
+        .join("\n"),
     })
   }
 
@@ -412,6 +497,7 @@ export class Supervisor {
     await renewRunKey(this.run.dir, slug(this.cfg.name))
     // the config may have changed since setup: a new metric, another endpoint
     await declareVocabulary(this.onyx, this.cfg, (m) => this.log(m))
+    await this.startSite()
     await this.resume()
     this.log(
       `run "${this.cfg.name}": ${this.cfg.workers} workers, proposing until ${new Date(this.state.deadline).toISOString().slice(11, 19)}`
@@ -421,9 +507,60 @@ export class Supervisor {
       this.varopLoop(),
       this.waitingLoop(),
       this.siteLoop(),
+      this.siteWatchLoop(),
       this.keyLoop(),
     ])
     this.log("stopped.")
+  }
+
+  /**
+   * This machine's site, for the endpoints with a driver command: brought up if it isn't running
+   * (site.ts), and left running after the run, since it is the machine's. It takes the run's
+   * experiments off the queue itself. A run whose endpoints are all another machine's has none.
+   */
+  private async startSite() {
+    const site = await ensureSiteFor(this.cfg.endpoints, signIn, (m) => this.log(m))
+    if (site) this.siteIs(site)
+  }
+
+  /** The machine's site as it was just found: how many experiments it runs at a time, said when that changes. */
+  private siteIs(site: { id?: string | null; slots: number }) {
+    const was = this.siteSlots
+    this.siteSlots = site.slots
+    if (site.id !== undefined) this.siteId = site.id
+    if (was !== this.siteSlots)
+      this.log(
+        `this machine's site runs ${this.cfg.endpoints
+          .filter((e) => !e.site)
+          .map((e) => `${e.type} (${e.capacity} at once)`)
+          .join(
+            ", "
+          )}, ${this.siteSlots} experiments at a time, taking the run's experiments off the queue itself`
+      )
+  }
+
+  /**
+   * The site is the machine's and outlives runs, but it can stop under one (a reboot, `onyx site
+   * down`, a crash): its experiments then wait in the queue, and so do their workers. So it's asked
+   * how it is every minute or two (a status read: site.ts siteWatch), which says once that it's
+   * gone, starts it again, and says once that it's back.
+   */
+  private async siteWatchLoop() {
+    if (!needsOwnSite(this.cfg.endpoints)) return
+    const watch = siteWatch({
+      slots: siteSlotsNow,
+      bringUp: (log) => ensureSite(signIn(), log),
+      log: (m) => this.log(m),
+      up: (site) => this.siteIs(site),
+    })
+    let next = Date.now() + SITE_CHECK_MS
+    while (!this.done()) {
+      if (Date.now() >= next) {
+        await watch.check()
+        next = Date.now() + SITE_CHECK_MS
+      }
+      await sleep(5000)
+    }
   }
 
   // ------------------------------------------------------------ runner
@@ -438,14 +575,12 @@ export class Supervisor {
    * Past the deadline, once the hypotheses still queued are cancelled, slots take only later turns.
    */
   private units(): { key: string; type: string; name: string; capacity: number; free: number }[] {
-    const busy = (k: string) => this.running.get(k) ?? 0
-    // Backpressure: past EXPERIMENT_BACKLOG times the endpoints' capacity in experiments queued and
-    // not ended, slots take no turn until some end. A worker waiting on its experiments holds no
-    // slot, so without it each free slot starts another hypothesis whose experiments join the line:
-    // in one run 182 waited on 8 bench slots, most never to run before the run's end.
-    const capacity = this.cfg.endpoints.reduce((n, e) => n + e.capacity, 0)
-    const backlogged = this.inFlightExperiments() >= EXPERIMENT_BACKLOG * capacity
-    const offering = (!this.past() || this.queueClosed) && !backlogged
+    // Backpressure: while every endpoint has EXPERIMENT_BACKLOG times what it runs at once in
+    // experiments queued and not ended, slots take no turn until some end. A worker waiting on its
+    // experiments holds no slot, so without it each free slot starts another hypothesis whose
+    // experiments join the line: in one run 182 waited on 8 bench slots, most never to run before
+    // the run's end. Endpoint by endpoint, by what each really runs at once (backpressure)
+    const offering = (!this.past() || this.queueClosed) && !this.heldBack()
     return [
       ...this.slotKeys().map((key, i) => ({
         key,
@@ -454,16 +589,6 @@ export class Supervisor {
         capacity: 1,
         free: offering && !this.slots.has(key) ? 1 : 0,
       })),
-      // a site's endpoints are the site's to offer
-      ...this.cfg.endpoints
-        .filter((e) => !e.site)
-        .map((e) => ({
-          key: e.type,
-          type: e.type,
-          name: `${hostname()} ${e.label}`,
-          capacity: e.capacity,
-          free: Math.max(0, e.capacity - busy(e.type)),
-        })),
     ]
   }
 
@@ -471,13 +596,41 @@ export class Supervisor {
     return Date.now() > this.state.deadline
   }
 
-  /** Experiments this run has submitted that haven't ended: queued or running, anywhere. */
-  private inFlightExperiments(): number {
-    let n = 0
-    for (const w of Object.values(this.state.workers))
-      if (w.phase !== "done")
-        for (const id of this.pendingOf(w.task)) if (!this.state.results[id]) n++
-    return n
+  /**
+   * Experiments this run has submitted that haven't ended (queued or running, anywhere), each with
+   * its endpoint (as `onyx research experiment` noted it beside the worker's pending ones; one
+   * sent before that was kept counts for the first endpoint).
+   */
+  private inFlightExperiments(): { id: string; endpoint: string }[] {
+    const all: { id: string; endpoint: string }[] = []
+    for (const w of Object.values(this.state.workers)) {
+      if (w.phase === "done") continue
+      const pending = this.pendingOf(w.task).filter((id) => !this.state.results[id])
+      if (!pending.length) continue
+      const on = this.run.read<Record<string, string>>(`workers/${w.task}/endpoints.json`) ?? {}
+      for (const id of pending) all.push({ id, endpoint: on[id] ?? this.cfg.endpoints[0]!.type })
+    }
+    return all
+  }
+
+  /**
+   * Whether worker slots are held back now (every endpoint has a backlog), said when it starts and
+   * when it ends: a run whose workers sit idle behind a line of experiments isn't stalled.
+   */
+  private heldBack(): boolean {
+    const inFlight: Record<string, number> = {}
+    for (const e of this.inFlightExperiments())
+      inFlight[e.endpoint] = (inFlight[e.endpoint] ?? 0) + 1
+    const { holding, why } = backpressure(this.cfg.endpoints, inFlight, this.siteSlots)
+    if (holding !== this.holding) {
+      this.holding = holding
+      this.log(
+        holding
+          ? `holding workers back until experiments end: every endpoint has a backlog (${why})`
+          : `workers' slots take turns again (${why})`
+      )
+    }
+    return holding
   }
 
   private done() {
@@ -526,7 +679,7 @@ export class Supervisor {
       const sent = this.outbox
       this.outbox = []
       try {
-        const res = await this.onyx.runnerSync({
+        const res = await this.runnerOnyx.runnerSync({
           instance: this.instance,
           version: "research-0.1",
           units: this.units(),
@@ -539,34 +692,29 @@ export class Supervisor {
         for (const id of [...res.stale, ...res.cancel]) {
           // a queued task the var-op withdrew, or one gone elsewhere: nothing of ours runs it yet
           const h = this.journal.get(id)
-          if (h?.kind === "task" && this.state.workers[h.worker ?? id]?.turnJob !== id)
-            this.end(id, "cancelled")
+          if (h && this.state.workers[h.worker ?? id]?.turnJob !== id) this.end(id, "cancelled")
         }
         for (const a of res.assign) {
           if (this.journal.has(a.id)) continue
-          const kind = a.type === "worker_task" ? "task" : "experiment"
+          // it offers only worker slots, so it's given only turns
+          if (a.type !== "worker_task") {
+            this.log(`given ${a.type} ${short(a.id)}, which isn't a worker's turn: not run`)
+            continue
+          }
           // a worker's later turn names the worker it continues; a first turn is a new worker
-          const worker =
-            kind === "task" && typeof a.props.continues === "string" ? a.props.continues : a.id
+          const worker = typeof a.props.continues === "string" ? a.props.continues : a.id
           this.hold(a.id, {
             attempt: a.attempt,
-            kind,
             unit: a.unit,
-            ...(kind === "experiment" ? { props: a.props } : {}),
             ...(worker !== a.id ? { worker } : {}),
           })
           // a turn has its slot from now: setting a worker up takes seconds, and a slot still
           // offered meanwhile would be given a second task (and the platform would show both there)
-          if (kind === "task") this.slots.set(a.unit, worker)
-          const work =
-            kind === "experiment"
-              ? this.runExperiment(a)
-              : worker === a.id
-                ? this.startWorker(a)
-                : this.continueWorker(a, worker)
+          this.slots.set(a.unit, worker)
+          const work = worker === a.id ? this.startWorker(a) : this.continueWorker(a, worker)
           this.track(work).catch((e: Error) => {
             if (this.slots.get(a.unit) === worker) this.slots.delete(a.unit)
-            this.log(`${kind} ${short(a.id)} failed: ${e.message}`)
+            this.log(`turn ${short(a.id)} failed: ${e.message}`)
             this.end(a.id, "failed", { failure: "infra", reason: e.message.slice(0, 900) })
           })
         }
@@ -578,15 +726,26 @@ export class Supervisor {
       }
       await sleep(wait)
     }
-    // the run is over (a stop, or the grace period gone): what's still running is cut short now,
-    // the experiments this runs itself too (each in its own process group: see runExperiment)
+    await this.finish()
+  }
+
+  /**
+   * The supervisor is leaving. When the run is over for good (its time and the grace period are
+   * gone) nothing of it carries on: its experiments still out are cancelled. A run the user
+   * stopped (Ctrl+C) is one they start again: its experiments run on at their sites, and the
+   * restart reads what ended meanwhile. Not what the deadline does (closeQueue: what's running
+   * finishes), nor a renewal.
+   */
+  private async finish() {
+    // what's still running is cut short now
     this.halt.abort()
-    for (const pid of this.procs) killGroup(pid)
     // a stop has cut the agents' turns short: let them settle, so what they end is reported below
-    // (a site's experiment still running isn't waited for: a restart picks it back up)
     await Promise.race([Promise.allSettled([...this.inflight]), sleep(SETTLE_MS)])
-    // over for good (not stopped to restart): later turns still in the queue won't run
-    if (!this.stopping) {
+    // over for good (not stopped to restart): its experiments still out, and later turns still
+    // in the queue, won't run
+    if (this.stopping) this.sayExperimentsOut()
+    else {
+      await this.cancelExperiments()
       const queued = Object.values(this.state.workers).filter(
         (w) => w.phase === "queued" && w.turnJob
       )
@@ -615,7 +774,7 @@ export class Supervisor {
     // journal, as in any sync
     const sent = this.outbox
     this.outbox = []
-    await this.onyx
+    await this.runnerOnyx
       .runnerSync({
         instance: this.instance,
         units: this.units(),
@@ -627,6 +786,48 @@ export class Supervisor {
         for (const r of sent) if (r.state === "ended") this.release(String(r.id))
       })
       .catch((e: Error) => this.log(`the last sync: ${e.message}`))
+  }
+
+  /** A stopped run's experiments still out: said, since they run on with nobody watching. */
+  private sayExperimentsOut() {
+    const n = this.inFlightExperiments().length
+    if (n)
+      this.log(
+        `stopped with ${n} experiment${n === 1 ? "" : "s"} still out at ${n === 1 ? "its site" : "their sites"}: onyx research run carries the run on and reads them; onyx jobs cancel <id> stops one`
+      )
+  }
+
+  /**
+   * The run's experiments still queued or running, cancelled: nobody is left to read them, and a
+   * site would run them all the same (hours of a simulator, for nothing). A run started again
+   * finds each ended (cancelled, with why, or with its result if it ended first) and its worker
+   * is told, as of any experiment's end. One that couldn't be cancelled is said, and left.
+   */
+  private async cancelExperiments() {
+    const out = this.inFlightExperiments().map((e) => e.id)
+    if (!out.length) return
+    // an experiment's scoring (and a gate's run before it) are jobs of their own, which go on at
+    // their sites unless they're cancelled too (tools.ts notes them)
+    const ids = [...out]
+    for (const w of Object.values(this.state.workers)) {
+      const stages = this.run.read<Record<string, string[]>>(`workers/${w.task}/stages.json`) ?? {}
+      for (const id of out) ids.push(...(stages[id] ?? []))
+    }
+    const why = "the run's time was up"
+    await this.onyx
+      .cancelJobs(ids, why)
+      .then((res) => {
+        const ended = res.jobs.filter((j) => j.state === "ended").length
+        const stopping = res.jobs.length - ended
+        this.log(
+          `the run is over: its ${out.length} experiment${out.length === 1 ? "" : "s"} still out cancelled (${ended} of ${ids.length} jobs ended${stopping ? `, ${stopping} being stopped by their site` : ""})`
+        )
+      })
+      .catch((e: Error) =>
+        this.log(
+          `cancelling the run's ${out.length} experiments still out: ${e.message} (onyx jobs cancel <id> stops one)`
+        )
+      )
   }
 
   /**
@@ -961,107 +1162,39 @@ export class Supervisor {
         ? `\nIts files (its log is ${SITE_LOG}), downloaded to ${r.filesDir}:\n${r.files.map((f) => `- ${f}`).join("\n")}`
         : `\nIt left no files.`
       : ""
-    return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : ""}.${files}\nLog (its end):\n${r.logTail}`
+    // about the run, apart from what it scored: these aren't what the experiment is judged by
+    const about = r.ran
+      ? [
+          r.ran.durationS !== null ? `it took ${r.ran.durationS} s` : "",
+          ...Object.entries(r.ran.numbers).map(([k, v]) => `${k}=${v}`),
+        ].filter(Boolean)
+      : []
+    const run = about.length
+      ? `\nAbout the run${r.ran?.staged && Object.keys(r.ran.numbers).length ? ", from its driver" : ""} (information, not its metrics): ${about.join(", ")}.`
+      : ""
+    const staged =
+      r.ran?.staged && !r.unscored ? ` They are the run's record; score/ holds its scoring's.` : ""
+    const notScored =
+      r.unscored && r.outcome === "succeeded"
+        ? `; not scored (${r.endpoint} has no scorer): it has no metrics, and what it left is information`
+        : ""
+    // the run that came first, on the kind of unit its endpoint is gated on
+    const simMetrics = Object.entries(r.sim?.metrics ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ")
+    const sim = r.sim
+      ? `\nOn ${r.sim.on} first (${r.endpoint} is gated on it): ${r.sim.outcome}${simMetrics ? `; ${simMetrics}` : ""}. What it left there is in gate/${simMetrics ? ", its scoring's in gate/score/" : ""}.${r.sim.note ? ` But ${r.sim.note}.` : ""}`
+      : ""
+    return `Experiment ${r.id} (${r.kind ?? "measure"}) at ${r.commit.slice(0, 10)} on ${r.endpoint}: ${r.outcome}${m ? `; ${m}` : notScored}.${run}${sim}${files}${files && staged}\nLog (its end):\n${r.logTail}`
   }
 
   // ------------------------------------------------------------ endpoints
 
-  private async runExperiment(a: Pick<RunnerAssignment, "id" | "unit" | "props">) {
-    this.started(a.id)
-    const ep = this.cfg.endpoints.find((e) => e.type === a.unit)
-    if (!ep) throw new Error(`no endpoint ${a.unit}`)
-    const commit = String(a.props.git_sha)
-    const branch = String(a.props.branch)
-    const dir = this.run.path("checkouts", short(a.id))
-    checkout(this.cfg.remote, dir, branch, commit)
-    const logPath = this.run.path("logs", `${a.id}.log`)
-    const cmd = `${ep.driver}${a.props.packet ? ` ${JSON.stringify(String(a.props.packet))}` : ""}`
-    this.log(`experiment ${short(a.id)} on ${ep.type} at ${commit.slice(0, 10)}`)
-    // its own process group, so the time limit (or the run's end) ends what the driver started too
-    const proc = Bun.spawn(["sh", "-c", `${cmd} 2>&1`], {
-      cwd: dir,
-      stdout: "pipe",
-      detached: true,
-    })
-    this.procs.add(proc.pid)
-    // the campaign's time limit, sent with the experiment: a hard cutoff
-    const limitS = typeof a.props.time_limit_s === "number" ? a.props.time_limit_s : ep.timeoutS
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      killGroup(proc.pid)
-    }, limitS * 1000)
-    const out = await new Response(proc.stdout).text()
-    await proc.exited
-    clearTimeout(timer)
-    this.procs.delete(proc.pid)
-    writeFileSync(logPath, out)
-    rmSync(dir, { recursive: true, force: true })
-    const line = out
-      .split("\n")
-      .reverse()
-      .find((l) => l.startsWith("METRICS "))
-    let measured: Record<string, unknown> = {}
-    try {
-      measured = line ? (JSON.parse(line.slice("METRICS ".length)) as Record<string, unknown>) : {}
-    } catch {
-      measured = {}
-    }
-    const declared = new Set(this.cfg.metrics.map((m) => m.key))
-    const metrics: Record<string, number> = {}
-    const other: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(measured))
-      if (declared.has(k) && typeof v === "number" && Number.isFinite(v)) metrics[k] = v
-      else other[k] = v
-    const ok = proc.exitCode === 0 && Object.keys(metrics).length > 0
-    const tail = out.slice(-LOG_TAIL)
-    const task =
-      Object.values(this.state.workers).find((w) => this.pendingOf(w.task).includes(a.id))?.task ??
-      ""
-    this.state.results[a.id] = {
-      id: a.id,
-      task,
-      endpoint: ep.type,
-      commit,
-      status: ok ? "succeeded" : "failed",
-      outcome: ok ? "succeeded" : "failed",
-      metrics,
-      kind: String(a.props.kind ?? "measure"),
-      ...(typeof a.props.measurement === "string" ? { measurement: a.props.measurement } : {}),
-      logTail: tail,
-      endedAt: Date.now(),
-    }
-    this.save()
-    this.end(a.id, ok ? "succeeded" : "failed", {
-      ...(ok
-        ? {}
-        : {
-            failure: "job",
-            reason: timedOut
-              ? `stopped at its time limit (${limitS} s)`
-              : proc.exitCode === 0
-                ? "the driver reported no metrics"
-                : `the driver exited ${proc.exitCode}`,
-          }),
-      props: {
-        log_tail: tail.slice(-8000),
-        ...(Object.keys(other).length ? { measured: JSON.stringify(other).slice(0, 4000) } : {}),
-      },
-      ...(Object.keys(metrics).length ? { metrics: [{ values: metrics }] } : {}),
-      refs: [
-        { system: "file", locator: `file://${hostname()}${logPath}`, mediaType: "text/plain" },
-      ],
-    })
-    this.log(`experiment ${short(a.id)} ${ok ? "succeeded" : "failed"} ${JSON.stringify(metrics)}`)
-  }
-
   /**
-   * Experiments a site runs (an endpoint with `site`) end on the site, so their results come from
-   * the platform: each pending one is looked up until it has ended and its record has its metrics.
-   * Experiments this supervisor runs itself are in its journal, and record their own results.
+   * Experiments end on a site (this machine's own, or another's), so their results come from the
+   * platform: each pending one is looked up until it has ended and its record has its metrics.
    */
   private async siteLoop() {
-    if (!this.cfg.endpoints.some((e) => e.site)) return
     const seen = new Map<string, number>() // ended, but its record not yet complete: looks so far
     while (!this.done()) {
       for (const w of Object.values(this.state.workers)) {
@@ -1079,97 +1212,197 @@ export class Supervisor {
 
   private async siteResult(id: string, task: string, seen: Map<string, number>) {
     const job = (await this.onyx.getJob(id)) as {
+      attempt: number
       state: string
       outcome: string | null
       failure: string | null
       reason: string | null
     }
     if (job.state !== "ended") return
-    const item = (await this.onyx.getEntity(id)) as {
-      props: Record<string, unknown>
-      metrics: { property: string; value: number }[]
-    }
+    const item = (await this.onyx.getEntity(id)) as { props: Record<string, unknown> }
     const props = item.props ?? {}
-    // what the site reported goes back to the worker: its metrics, and, from a driver that sends
-    // them as props, numbers the registry doesn't declare (`results`) and its log's end
-    // (`log_tail`); and its files, downloaded from the site for the worker to read, its log among them
-    const metrics: Record<string, number> = {}
-    const results = props.results
-    if (results && typeof results === "object")
-      for (const [k, v] of Object.entries(results))
-        if (typeof v === "number" && Number.isFinite(v)) metrics[k] = v
-    for (const m of item.metrics ?? []) metrics[m.property] = m.value
-    const ok = job.outcome === "succeeded"
+    const ranOk = job.outcome === "succeeded"
+    // the experiment is its run (stages.ts). Its scoring is a job of its own after it, noted when
+    // it was submitted (tools.ts): the worker hears of the experiment once that has ended too.
+    // One with no scoring isn't scored: its endpoint has no scorer
+    const scoringId =
+      this.run.read<Record<string, string>>(`workers/${task}/scorings.json`)?.[id] ?? null
+    const unscored = scoringId === null
+    const scoring = scoringId && ranOk ? await this.scoringOf(scoringId) : null
+    if (scoringId && ranOk && !scoring?.ended) return
     // the end can be visible a moment before the fold records its results: look again a few times
     const looks = (seen.get(id) ?? 0) + 1
     seen.set(id, looks)
+    // what the scoring reported is the experiment's metrics: a success without any waits for them
+    // (a scoring that failed judged nothing, whatever it reported before it did)
+    const metrics: Record<string, number> =
+      scoring?.outcome === "succeeded" ? { ...scoring.metrics } : {}
+    if (scoring?.outcome === "succeeded" && !Object.keys(metrics).length) {
+      const since = (seen.get(`${id}:score`) ?? 0) + 1
+      seen.set(`${id}:score`, since)
+      if (since < SITE_METRIC_LOOKS) return
+    }
+    seen.delete(`${id}:score`)
+    // how it ended, for the worker: as its run did, and as its scoring did when that ran
+    const outcome = scoring ? scoring.outcome : job.outcome
+    const ok = outcome === "succeeded"
     const listed = await this.onyx.jobFiles(id).catch((e: Error) => {
       this.log(`experiment ${short(id)}: its files: ${e.message}`)
-      return { files: [] }
+      return { site: null, dir: null, files: [] } as JobFiles
     })
-    // a site's files are listed as soon as it ends, but its metrics only once the fold records
-    // them: a success without metrics waits for them (a driver that sends none waits it out)
-    if (ok && !Object.keys(metrics).length && looks < SITE_METRIC_LOOKS) return
-    seen.delete(id)
-    const why = ok ? "" : `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
+    // this machine's own site: its files are on this disk, in the folder the site said, and are
+    // read there (it has no file server). Another machine's are downloaded
+    const local = (l: JobFiles) =>
+      l.site !== null && l.site.id === this.siteId && l.dir !== null ? l.dir : null
+    const here = local(listed)
+    const why = !ranOk
+      ? `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
+      : scoring && !ok
+        ? `It ran, but its scoring failed (${scoring.why}), so it has no metrics. What the run left is here; the scoring's log is score/${SITE_LOG}.`
+        : ""
     const filesDir = join(this.experimentsDir(task), short(id))
-    const files = await this.download(id, listed.files, filesDir)
-    const log = files.includes(SITE_LOG) ? readFileSync(join(filesDir, SITE_LOG), "utf8") : ""
-    const tail = typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log
+    const into = async (job: string, l: JobFiles | null, sub: string) => {
+      l ??= await this.onyx.jobFiles(job).catch(() => ({ site: null, dir: null, files: [] }))
+      const dir = join(filesDir, sub)
+      const at = local(l)
+      const got = at ? copyFiles(at, dir) : await this.download(job, l.files, dir)
+      return got.map((f) => (sub ? `${sub}/${f}` : f))
+    }
+    // its run's kind of unit may be gated (docs/jobs.md, "Gates"): the app then put the run
+    // behind a run of the same commit on the gate's kind, and says which on the run. That run's
+    // scoring, when the campaign has that endpoint, is a job of this run's own (tools.ts)
+    const gate = await this.gateOf(id).catch(() => null)
+    const simScoring = gate
+      ? (this.run.read<Record<string, string>>(`workers/${task}/sims.json`)?.[id] ?? null)
+      : null
+    let sim: ExperimentResult["sim"]
+    if (gate) {
+      const scored = simScoring ? await this.scoringOf(simScoring).catch(() => null) : null
+      let note: string | undefined
+      if (simScoring && !gate.failed) {
+        // the experiment can end before the gate run's scoring does: the worker is told once
+        // that has ended too, so it hears of the experiment once, with everything
+        const wait = Math.max(SIM_SCORING_WAIT_MS, 2000 * (scored?.limitS ?? 0))
+        if (!scored?.ended) {
+          if (looks * SITE_POLL_MS < wait) return
+          note = `its scoring there (job ${simScoring}) hadn't ended ${Math.round(wait / 60_000)} min after the experiment did, so its metrics aren't here`
+        } else if (scored.outcome !== "succeeded")
+          note = `its scoring there failed (${scored.why}): its log is gate/score/${SITE_LOG}`
+        else if (!Object.keys(scored.metrics).length) {
+          // its metrics are recorded a moment after its end is visible
+          const since = (seen.get(`${id}:sim`) ?? 0) + 1
+          seen.set(`${id}:sim`, since)
+          if (since < SITE_METRIC_LOOKS) return
+          note = `its scoring there reported no metrics: its log is gate/score/${SITE_LOG}`
+        }
+      }
+      seen.delete(`${id}:sim`)
+      sim = {
+        on: gate.on,
+        outcome: gate.outcome,
+        metrics: scored?.metrics ?? {},
+        ...(note ? { note } : {}),
+      }
+    }
+    seen.delete(id)
+    // what the run left, the record, is the experiment's files, with its scoring's beside them
+    // (score/)
+    const files = await into(id, listed, "")
+    if (scoringId && scoring) files.push(...(await into(scoringId, null, "score")))
+    let gateLine = ""
+    if (gate) {
+      files.push(...(await into(gate.run, null, "gate")))
+      if (simScoring && !gate.failed) files.push(...(await into(simScoring, null, "gate/score")))
+      if (gate.failed)
+        gateLine = `IT DID NOT RUN ON ${String(props.endpoint)}: everything for ${String(props.endpoint)} first runs on ${gate.on}, and this commit's run there failed, so nothing was sent to ${String(props.endpoint)}. Why: ${gate.why}. What it did on ${gate.on} is in gate/ (its log is gate/${SITE_LOG}).\n`
+    }
+    // the log that says what happened: the gate's run's, when the experiment ended with what it
+    // waited on; its scoring's, when that ran; else its own
+    const waited = !ranOk && (job.reason ?? "").startsWith("what it waited on")
+    const logs = waited ? [`gate/${SITE_LOG}`] : [scoring ? `score/${SITE_LOG}` : SITE_LOG]
+    const logAt = logs.find((f) => files.includes(f))
+    const log = logAt ? readFileSync(join(filesDir, logAt), "utf8") : ""
+    const ran = runFacts(join(filesDir, RUN_FILE), true)
+    // a driver may send its log's end with the run: that's the run's, so not when a scoring says more
+    const tail =
+      gateLine +
+      (!scoring && typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log)
     this.state.results[id] = {
       id,
       task,
       endpoint: String(props.endpoint ?? "a site's endpoint"),
       commit: String(props.git_sha ?? ""),
-      status: job.outcome,
-      outcome: job.outcome,
+      status: outcome,
+      outcome,
       metrics,
       kind: String(props.kind ?? "measure"),
       ...(typeof props.measurement === "string" ? { measurement: props.measurement } : {}),
       logTail: (why ? `${why}\n` : "") + tail.slice(-LOG_TAIL),
+      ...(ran ? { ran } : {}),
+      ...(sim ? { sim } : {}),
+      ...(unscored ? { unscored: true } : {}),
       filesDir,
       files,
       endedAt: Date.now(),
     }
     this.save()
     this.log(
-      `experiment ${short(id)} ended on a site: ${job.outcome} ${JSON.stringify(metrics)}, ${files.length} files`
+      `experiment ${short(id)} ended on ${here ? "this machine's site" : (listed.site?.name ?? "a site")}: ${outcome} ${JSON.stringify(metrics)}, ${files.length} files`
     )
   }
 
   /**
-   * A site's experiment's files, from the site's file server through the links the platform signs,
-   * into dir: what it downloaded, by path. A file too large, or past the total, is left on the site
-   * and listed as such.
+   * The run the app put in front of a run whose kind of unit is gated (docs/jobs.md, "Gates"):
+   * on which kind, and how it ended.
    */
-  private async download(
-    id: string,
-    list: { path: string; sizeBytes: number | null; url: string }[],
-    dir: string
-  ): Promise<string[]> {
-    const got: string[] = []
-    let total = 0
-    for (const f of list) {
-      const path = normalize(f.path)
-      if (path.startsWith("..") || path.startsWith("/")) continue
-      const size = f.sizeBytes ?? 0
-      if (size > SITE_FILE_MAX || total + size > SITE_FILES_MAX) {
-        got.push(`${path} (${Math.round(size / 1024)} KB: left on the site, too large)`)
-        continue
-      }
-      try {
-        const res = await fetch(f.url)
-        if (!res.ok) throw new Error(`the site answered ${res.status}`)
-        const body = Buffer.from(await res.arrayBuffer())
-        mkdirSync(dirname(join(dir, path)), { recursive: true })
-        writeFileSync(join(dir, path), body)
-        total += body.length
-        got.push(path)
-      } catch (e) {
-        this.log(`experiment ${short(id)}: couldn't download ${path}: ${(e as Error).message}`)
-      }
+  private async gateOf(run: string) {
+    const item = (await this.onyx.getEntity(run)) as { props: Record<string, unknown> }
+    const p = item.props ?? {}
+    if (typeof p.gate_run !== "string") return null
+    const g = (await this.onyx.getEntity(p.gate_run)) as {
+      statusClass?: string
+      status?: string
+      props: Record<string, unknown>
     }
-    return got
+    const outcome = String(g.statusClass ?? g.status ?? "not ended")
+    return {
+      run: p.gate_run,
+      on: String(p.gate_on ?? "the kind of unit it's gated on"),
+      outcome,
+      failed: outcome === "failed" || outcome === "cancelled",
+      why: String(g.props?.failure_reason ?? g.props?.reason ?? outcome),
+    }
+  }
+
+  /** A scoring (an experiment's, or a gate run's): whether it has ended, how, and its metrics. */
+  private async scoringOf(id: string) {
+    const job = (await this.onyx.getJob(id)) as {
+      state: string
+      outcome: string | null
+      failure: string | null
+      reason: string | null
+    }
+    const item = (await this.onyx.getEntity(id)) as {
+      props?: Record<string, unknown>
+      metrics?: { property: string; value: number }[]
+    }
+    const metrics: Record<string, number> = {}
+    for (const m of item.metrics ?? []) metrics[m.property] = m.value
+    const limit = item.props?.time_limit_s
+    return {
+      ended: job.state === "ended",
+      outcome: job.outcome,
+      why: `${job.failure ?? job.outcome ?? "failed"}: ${job.reason ?? "no reason given"}`,
+      metrics,
+      limitS: typeof limit === "number" ? limit : 0,
+    }
+  }
+
+  /** A site's experiment's files, downloaded into dir (downloadFiles): what it got, by path. */
+  private download(id: string, list: SiteFile[], dir: string): Promise<string[]> {
+    return downloadFiles(list, dir, (path, why) =>
+      this.log(`experiment ${short(id)}: couldn't download ${path}: ${why}`)
+    )
   }
 
   // ------------------------------------------------------------ the var-op
@@ -1337,13 +1570,85 @@ export async function runResearch(cfgPath: string, opts: { minutes?: number } = 
   await new Supervisor(cfg, run, opts).start()
 }
 
-/** End a process group: a driver and whatever it started. */
-function killGroup(pid: number) {
+/** A job's files, copied from this machine's site's folder into a worker's: what was copied, by path. */
+/**
+ * How a run went, from its record (`_onyx/run.json`, written by the site): how long it took and,
+ * of a run a scorer judges (`staged`), what its driver measured. Null from a site that writes none.
+ */
+export function runFacts(path: string, staged: boolean) {
+  if (!existsSync(path)) return null
   try {
-    process.kill(-pid, "SIGKILL")
+    const said = JSON.parse(readFileSync(path, "utf8")) as {
+      duration_s?: unknown
+      numbers?: unknown
+    }
+    const numbers: Record<string, number> = {}
+    if (staged && said.numbers && typeof said.numbers === "object")
+      for (const [k, v] of Object.entries(said.numbers))
+        if (typeof v === "number" && Number.isFinite(v)) numbers[k] = v
+    return {
+      durationS: typeof said.duration_s === "number" ? said.duration_s : null,
+      numbers,
+      staged,
+    }
   } catch {
-    // already gone
+    return null
   }
+}
+
+export interface SiteFile {
+  path: string
+  sizeBytes: number | null
+  url: string | null
+}
+
+/**
+ * A job's files, from its site's file server through the links the platform signs, into dir: what
+ * it downloaded, by path. A file too large, or past the total, is left on the site and listed as
+ * such; so is every file of a site that serves none.
+ */
+export async function downloadFiles(
+  list: SiteFile[],
+  dir: string,
+  failed: (path: string, why: string) => void
+): Promise<string[]> {
+  const got: string[] = []
+  let total = 0
+  for (const f of list) {
+    const path = normalize(f.path)
+    if (path.startsWith("..") || path.startsWith("/")) continue
+    const size = f.sizeBytes ?? 0
+    if (size > SITE_FILE_MAX || total + size > SITE_FILES_MAX) {
+      got.push(`${path} (${Math.round(size / 1024)} KB: left on the site, too large)`)
+      continue
+    }
+    if (!f.url) {
+      // a site with no file server: its files stay where they are
+      got.push(`${path} (left on the site, which serves no files)`)
+      continue
+    }
+    try {
+      const res = await fetch(f.url)
+      if (!res.ok) throw new Error(`the site answered ${res.status}`)
+      const body = Buffer.from(await res.arrayBuffer())
+      mkdirSync(dirname(join(dir, path)), { recursive: true })
+      writeFileSync(join(dir, path), body)
+      total += body.length
+      got.push(path)
+    } catch (e) {
+      failed(path, (e as Error).message)
+    }
+  }
+  return got
+}
+
+function copyFiles(from: string, to: string): string[] {
+  if (!existsSync(from)) return []
+  cpSync(from, to, { recursive: true })
+  return readdirSync(to, { recursive: true, withFileTypes: true })
+    .filter((d) => d.isFile())
+    .map((d) => relative(to, join(d.parentPath, d.name)))
+    .sort()
 }
 
 /** A run's plot in the app (`/items/<campaign>/plot`), once it's set up: null before. */

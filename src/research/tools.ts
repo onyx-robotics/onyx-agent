@@ -4,7 +4,7 @@
  * (`ONYX_AGENT`), and to the run's directory what the supervisor needs to see.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { basename, join, relative } from "node:path"
 import { parseArgs } from "node:util"
 
 import { FILE_MAX_BYTES } from "../generated/contracts/contracts"
@@ -17,6 +17,7 @@ import { changedPaths, commitAndPush, measurementOf } from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
+import { experimentJobs, gateScoring, scored, scoringOf } from "./stages"
 import { runFromEnv, type ExperimentResult, type RunDir } from "./state"
 
 export interface Board {
@@ -543,7 +544,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         throw new Usage(
           `--packet ${o.packet}: no such file in your worktree (write packets in ${PACKETS_DIR}/)`
         )
-      const touched = w.measurement ? [] : changedPaths(w.worktree, w.baseCommit, e.cfg.measurement)
+      // the config is part of the measurement: the site runs an endpoint as the commit's config says
+      const measured = [...e.cfg.measurement, relative(e.cfg.root, e.cfg.path)]
+      const touched = w.measurement ? [] : changedPaths(w.worktree, w.baseCommit, measured)
       if (touched.length)
         throw new Usage(
           `your change touches the measurement (${touched.join(", ")}): only a measurement hypothesis may change how results are measured. Put those files back as they were at ${w.baseCommit.slice(0, 10)} (git diff shows what changed), and if you think the measurement should change, say why in an insight or at the end of your turn: the var-op can propose it`
@@ -563,36 +566,79 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         if (x.phase !== "done")
           for (const p of e.run.read<string[]>(`workers/${x.task}/pending.json`) ?? [])
             if (!s.results[p]) inFlight++
-      await e.onyx.submitJobs([
-        {
-          id,
-          type: "experiment",
-          on: ep.type,
-          priority: -inFlight,
-          name: o.m.slice(0, 500),
-          summary: o.m.slice(0, 4000),
-          props: {
-            git_sha: commit,
-            branch: w.branch,
-            base_commit: w.baseCommit,
-            packet: o.packet ?? null,
-            kind,
-            measurement,
-            time_limit_s: timeLimit,
-            endpoint: ep.type,
-            // what a site fetches (python/site-runner, "Writing a driver"); the ref for remotes
-            // that refuse fetching by sha
-            git: { url: e.cfg.remote, commit, ref: w.branch },
-          },
-          links: [
-            { rel: "tests", dst: w.hypothesis },
-            { rel: "performed_by", dst: e.agent },
-          ],
-          createdBy: e.agent,
-        },
-      ])
+      // the experiment is its run (stages.ts), with its scoring by the endpoint's scorer, when it
+      // has one, as a job of its own after it. An endpoint with a run command runs on this
+      // machine's site's compute, which reads the command from the commit; a site's endpoint,
+      // on a unit of its own type
+      const spec = {
+        id,
+        endpoint: ep,
+        remote: e.cfg.remote,
+        commit,
+        branch: w.branch,
+        // judged by the measurement it started from; a measurement hypothesis, by its own
+        scorer: w.measurement ? commit : w.baseCommit,
+        timeLimits: timeLimits(e.run, e.cfg),
+        name: o.m.slice(0, 500),
+        summary: o.m.slice(0, 4000),
+        props: { base_commit: w.baseCommit, packet: o.packet ?? null, kind, measurement },
+        priority: -inFlight,
+        links: [
+          { rel: "tests", dst: w.hypothesis },
+          { rel: "performed_by", dst: e.agent },
+        ],
+        createdBy: e.agent,
+        newId: () => e.onyx.newId(),
+      }
+      const jobs = experimentJobs(spec)
+      const sent = await e.onyx.submitJobs(jobs)
+      // which endpoint each is on, for the supervisor's backpressure (endpoint by endpoint), and
+      // the jobs around it (its scoring, the gate's run the app put before it), so a run that
+      // ends can cancel all of them and not only the experiment
+      e.run.update<Record<string, string>>(`workers/${task}/endpoints.json`, (on) => ({
+        ...(on ?? {}),
+        [id]: ep.type,
+      }))
+      const stages = [
+        ...jobs.map((j) => j.id),
+        ...sent.jobs.flatMap((j) => (j.gate ? [j.gate.run] : [])),
+      ].filter((j) => j !== id)
+      if (stages.length)
+        e.run.update<Record<string, string[]>>(`workers/${task}/stages.json`, (of) => ({
+          ...(of ?? {}),
+          [id]: stages,
+        }))
+      // its scoring, which the supervisor waits for and reads its metrics from
+      const scoring = scoringOf(jobs, id)
+      if (scoring)
+        e.run.update<Record<string, string>>(`workers/${task}/scorings.json`, (of) => ({
+          ...(of ?? {}),
+          [id]: scoring,
+        }))
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
-      return `experiment ${id} queued on ${ep.type} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s. End your turn now: you'll be resumed with its result.`
+      // a gate on the endpoint's kind of unit: the app put the run behind a run of this commit on
+      // the gate's kind. That run is scored too, when this campaign has an endpoint for it
+      const gate = sent.jobs.find((j) => j.gate)?.gate
+      const simEp = gate && e.cfg.endpoints.find((x) => x.type === gate.on && scored(x))
+      let simScored = false
+      if (gate && simEp) {
+        const scoring = gateScoring(spec, simEp, gate.run)
+        simScored = await e.onyx.submitJobs([scoring]).then(
+          () => true,
+          () => false
+        )
+        if (simScored) {
+          const sims = e.run.read<Record<string, string>>(`workers/${task}/sims.json`) ?? {}
+          e.run.write(`workers/${task}/sims.json`, { ...sims, [id]: scoring.id })
+        }
+      }
+      const gated = gate
+        ? ` ${ep.type} is gated: this commit first runs on ${gate.on}${gate.description ? ` (${gate.description})` : ""}. If that run fails, for example because it was stopped at a limit, this experiment will NOT run on ${ep.type} at all: you'll be told why, with the ${gate.on} run's files.${simScored ? ` The ${gate.on} run is scored too, and you'll get its metrics with the result.` : ""}`
+        : ""
+      const judged = scored(ep)
+        ? "(then scored)"
+        : `(not scored: ${ep.type} has no scorer, so it comes back with its files and no metrics, as information)`
+      return `experiment ${id} queued on ${ep.type} ${judged} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s.${gated} End your turn now: you'll be resumed with its result.`
     },
   },
 

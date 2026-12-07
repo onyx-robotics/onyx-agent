@@ -169,6 +169,10 @@ export const graphCampaignQuery = z.strictObject({
 })
 export type GraphCampaignQueryInput = z.input<typeof graphCampaignQuery>
 
+/** A campaign's lineage (items/graph-lineage.ts): what each of its runs built on. */
+export const graphLineageQuery = z.strictObject({ campaign: z.guid() })
+export type GraphLineageQueryInput = z.input<typeof graphLineageQuery>
+
 /** What a flow's new items are, past what a delta says. */
 export const flowItemsQuery = z.strictObject({ ids: z.array(z.guid()).min(1).max(200) })
 

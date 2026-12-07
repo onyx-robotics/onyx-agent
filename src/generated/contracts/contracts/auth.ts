@@ -42,6 +42,11 @@ export const deviceAuthorizationRequest = z.object({
   version: z.string().trim().max(50).optional(),
   /** Onyx: the org the person probably means (a slug), preselected on the page */
   org: z.string().trim().max(100).optional(),
+  /**
+   * Onyx: this sign-in is a machine's setup, which makes the machine the person's own site right
+   * after: the approval page then goes to the org's sites, where it appears
+   */
+  site_follows: z.union([z.boolean(), z.enum(["true", "false"])]).optional(),
 })
 export type DeviceAuthorizationRequest = z.infer<typeof deviceAuthorizationRequest>
 
@@ -101,6 +106,12 @@ export interface TokenExchangeResponse {
   scope: string
   /** Onyx: the run's agent, which its runner is and its writes are by */
   agent_id: string
+  /**
+   * Onyx: this server keeps a run's live key per set of scopes, so a run can hold one that only
+   * runs beside the one its agents work with. A server without it replaces a run's key at every
+   * exchange, whatever its scopes
+   */
+  per_scope_keys?: boolean
 }
 
 /** The RFC's errors while polling, and after. */

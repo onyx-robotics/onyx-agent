@@ -50,6 +50,11 @@ export const jobSubmit = z.object({
   priority: z.number().int().min(-JOB_PRIORITY_MAX).max(JOB_PRIORITY_MAX).default(0),
   /** only this unit will do */
   pin: itemRef.optional(),
+  /**
+   * a job it comes after (in this call or an earlier one): it isn't offered to a unit until that
+   * one has succeeded, and ends with it if it fails or is cancelled (docs/jobs.md, "Stages")
+   */
+  after: uuid.optional(),
   /** how many times to try again after a failure that isn't the job's own (default: none) */
   retries: z.number().int().min(0).max(100).default(0),
   /** give up waiting after this long */
@@ -63,7 +68,23 @@ export const submitJobsInput = z.object({ jobs: z.array(jobSubmit).min(1).max(10
 export type SubmitJobsInput = z.input<typeof submitJobsInput>
 
 export interface SubmitJobsResult {
-  jobs: { id: string; duplicate: boolean }[]
+  jobs: {
+    id: string
+    duplicate: boolean
+    /**
+     * its kind of unit is gated (docs/jobs.md, "Gates"): it was put behind a run of the same job on
+     * the gate's kind (`run`), and starts only if that run succeeds
+     */
+    gate?: { on: string; run: string; description: string }
+  }[]
+}
+
+/** A gate (docs/jobs.md, "Gates"): what runs on `type` first has to run on `on` without failing. */
+export interface UnitGate {
+  type: string
+  on: string
+  /** what passing means, as the site that declared it says */
+  description: string
 }
 
 export const jobIds = z.array(uuid).min(1).max(1000)
@@ -107,8 +128,13 @@ export const JOB_FAILURES = ["job", "unit", "infra", "invalid", "refused", "lost
 export const runnerUnit = z.object({
   /** its name for the unit, unique to the runner */
   key: z.string().min(1).max(200),
-  /** an asset type */
+  /**
+   * an asset type. One the registry hasn't, named `<pack>.<name>`, is added to it as a research
+   * endpoint (a driver's install is what registers its unit type)
+   */
   type: z.string().min(1),
+  /** what the type is, in a line: its label when this sync adds it to the registry */
+  typeLabel: z.string().min(1).max(500).optional(),
   name: z.string().min(1).max(500).optional(),
   capacity: z.number().int().min(1).max(100_000).default(1),
   /** how much of it is free now */
@@ -116,14 +142,31 @@ export const runnerUnit = z.object({
   /** whether it's healthy: false takes it offline until it says otherwise */
   ok: z.boolean().default(true),
   reason: z.string().max(500).optional(),
+  /**
+   * why it can't take a job just now, when nothing is wrong with it (charging, homing): it stays
+   * in service and is given nothing while it says so
+   */
+  busy: z.string().min(1).max(500).optional(),
 })
+
+/** Set a gate on a kind of unit (admins), or lift it (`on: null`). */
+export const setGateInput = z.object({
+  type: z.string().min(1),
+  on: z.string().min(1).nullable(),
+  description: z.string().max(1000).default(""),
+})
+export type SetGateInput = z.input<typeof setGateInput>
 
 export const runnerHeld = z.object({ id: uuid, attempt: z.number().int().min(1) })
 
 export const runnerReport = z.object({
   id: uuid,
   attempt: z.number().int().min(1),
-  state: z.enum(["started", "ended"]),
+  /**
+   * `returned`: its site hands it back before anything of it started (its unit turned busy, was
+   * held or went out of service as it arrived). It waits again as it was: no retry is spent
+   */
+  state: z.enum(["started", "ended", "returned"]),
   /** when it happened; clamped to between its assignment and now */
   at: isoDate.optional(),
   outcome: z.enum(JOB_OUTCOMES).optional(),
@@ -270,11 +313,13 @@ export interface SiteRow {
   version: string | null
   createdAt: string
   revokedAt: string | null
+  /** a personal site's member, by name: it takes only their runs' jobs. null: shared */
+  owner: string | null
   /** the runner's last sync: what "online" is judged by */
   lastSyncAt: string | null
 }
 
-/** A file a job's run left on its site, with a link that works for a few minutes. */
+/** A file a job's run left on its site. */
 export interface JobFile {
   locator: string
   /** its path within the run */
@@ -282,9 +327,24 @@ export interface JobFile {
   contentHash: string | null
   sizeBytes: number | null
   mediaType: string | null
-  url: string
+  /** a link to download it, good until expiresAt; null: its site has no file server */
+  url: string | null
   expiresAt: string
+  /** where it is on the site's own machine, as the site said; null: it didn't */
+  sitePath: string | null
 }
+
+/** GET /jobs/:id/files */
+export interface JobFiles {
+  /** the site that holds them; null: the job left no files on a site */
+  site: { id: string; name: string } | null
+  /** the folder on the site's own machine that holds them, as the site said */
+  dir: string | null
+  files: JobFile[]
+}
+
+/** what a site says of a file's folder on its machine (a ref's `dir` prop): an absolute path */
+export const SITE_DIR_MAX = 1000
 
 /** The ref system a site-runner reports its files under: `<job>/<attempt>/<path>` on its file server. */
 export const SITE_FILES_SYSTEM = "onyx-site"

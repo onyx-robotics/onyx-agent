@@ -28,6 +28,15 @@ def code_lines(src: str) -> int:
     return sum(1 for line in src.splitlines() if line.strip() and not line.strip().startswith("#"))
 
 
+def leave(measured: dict) -> None:
+    """What was measured: printed (for the quick evaluation and score.sh), and left in the run's
+    record for the endpoint's scorer (score.py), which is what an experiment is judged by."""
+    print("METRICS " + json.dumps(measured))
+    if os.environ.get("ONYX_OUT"):
+        with open(os.path.join(os.environ["ONYX_OUT"], "measured.json"), "w") as f:
+            json.dump(measured, f)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--task", required=True)
@@ -59,8 +68,7 @@ def main() -> int:
         warm = run(["--warm"])
         if warm.get("error"):
             print(f"error: {warm['error']}")
-            print("METRICS " + json.dumps({"algotune.code_lines": float(code_lines(src)),
-                                           "algotune.valid_fraction": 0.0}))
+            leave({"algotune.code_lines": float(code_lines(src)), "algotune.valid_fraction": 0.0})
             return 1
         n = a.samples
         k = max(1, min(a.shards, n))
@@ -121,7 +129,7 @@ def main() -> int:
         metrics["algotune.speedup"] = float(speedup)
         if peak:
             metrics["algotune.peak_mem_mb"] = float(peak)
-    print("METRICS " + json.dumps(metrics))
+    leave(metrics)
     return 0 if valid else 1
 
 

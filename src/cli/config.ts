@@ -27,7 +27,17 @@ export interface Profile {
   expiresAt?: string
 }
 
+/**
+ * What this machine is for, which decides the commands `onyx` offers on it: `site` (a machine that
+ * runs experiments for others), `research` (it runs research, and its experiments run on other
+ * machines' sites), `all` (both: research and its experiments on one machine).
+ */
+export const ROLES = ["all", "research", "site"] as const
+export type Role = (typeof ROLES)[number]
+
 export interface Config {
+  /** this machine's role (onyx setup --role); unset: all */
+  role?: Role
   current: string | null
   profiles: Record<string, Profile>
   /** Profiles this CLI didn't write (another tool's, sharing the file): kept as they are, never used. */
@@ -55,6 +65,7 @@ export function configPath(io: Io): string {
 export function readConfig(path: string): Config {
   if (!existsSync(path)) return { current: null, profiles: {} }
   const raw = JSON.parse(readFileSync(path, "utf8")) as {
+    role?: unknown
     current?: string | null
     profiles?: Record<string, unknown>
   }
@@ -63,13 +74,14 @@ export function readConfig(path: string): Config {
   for (const [name, p] of Object.entries(raw.profiles ?? {}))
     if (isProfile(p)) profiles[name] = p
     else others[name] = p
-  return { current: raw.current ?? null, profiles, others }
+  const role = ROLES.find((r) => r === raw.role)
+  return { ...(role ? { role } : {}), current: raw.current ?? null, profiles, others }
 }
 
 export function writeConfig(path: string, config: Config): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const { current, profiles, others } = config
-  const doc = { current, profiles: { ...others, ...profiles } }
+  const { role, current, profiles, others } = config
+  const doc = { ...(role ? { role } : {}), current, profiles: { ...others, ...profiles } }
   writeFileSync(path, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 })
   // the mode above applies only when the file is created
   chmodSync(path, 0o600)

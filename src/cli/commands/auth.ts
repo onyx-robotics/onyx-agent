@@ -46,7 +46,7 @@ async function save(c: Context, url: string, token: string, kind: Profile["kind"
 async function signInWithBrowser(
   c: Context,
   url: string,
-  opts: { org?: string; admin: boolean; browser: boolean }
+  opts: { org?: string; admin: boolean; browser: boolean; siteFollows?: boolean }
 ): Promise<string> {
   const code: DeviceCode = await startDeviceAuthorization({
     baseUrl: url,
@@ -54,15 +54,22 @@ async function signInWithBrowser(
     client: { name: "onyx", version, hostname: hostname(), os: `${platform()} ${arch()}` },
     scopes: ["read", "ingest", "actions", "jobs", ...(opts.admin ? ["admin"] : [])],
     org: opts.org,
+    siteFollows: opts.siteFollows,
   })
   // to stderr: stdout is for the result (JSON when not at a terminal)
   const say = (s: string) => c.io.stderr(`${s}\n`)
-  say(`To sign in, open this page and check it shows the code ${code.userCode}:`)
+  const opened =
+    opts.browser && canOpenBrowser(c.io.env, platform()) && c.io.openUrl
+      ? await c.io.openUrl(code.verificationUriComplete)
+      : false
+  say(
+    opened
+      ? `To sign in, check that this page (opened in your browser) shows the code ${code.userCode}:`
+      : `To sign in, open this page and check it shows the code ${code.userCode}:`
+  )
   say(`  ${code.verificationUriComplete}`)
-  if (opts.browser && canOpenBrowser(c.io.env, platform()) && c.io.openUrl) {
-    if (await c.io.openUrl(code.verificationUriComplete)) say("(opened in your browser)")
-  }
   say("Waiting for you to approve it… (Ctrl-C cancels)")
+  say("")
   const issued = await pollDeviceToken({
     baseUrl: url,
     fetch: c.io.fetch,
@@ -95,6 +102,8 @@ The URL defaults to ONYX_URL, else the current profile's, else ${DEFAULT_URL}.`,
       org: { type: "string" },
       admin: { type: "boolean" },
       "no-browser": { type: "boolean" },
+      // onyx setup's: this machine becomes your own site right after (the page then shows it)
+      "site-follows": { type: "boolean" },
     })
     const config = readConfig(c.configPath)
     const current = config.current ? config.profiles[config.current] : undefined
@@ -116,6 +125,7 @@ The URL defaults to ONYX_URL, else the current profile's, else ${DEFAULT_URL}.`,
       org: values.org,
       admin: values.admin ?? false,
       browser: !values["no-browser"],
+      siteFollows: values["site-follows"] ?? false,
     })
     await save(c, url, token, "cli")
   },

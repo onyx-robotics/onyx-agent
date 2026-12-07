@@ -34,7 +34,9 @@ function fakeRun(handler: Handler, board: Board) {
       editable: ["a.py"],
       evaluate: "true",
       metrics: [{ key: "bench.time_s", better: "lower" }],
-      endpoints: [{ type: "bench.sim", label: "the sim", guide: "g.md", driver: "true" }],
+      endpoints: [
+        { type: "bench.sim", label: "the sim", guide: "g.md", driver: "true", scorer: "true" },
+      ],
     })
   )
   const run = new RunDir(join(root, "run"))

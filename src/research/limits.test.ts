@@ -17,8 +17,8 @@ test("a run's time limits start from the config, and change for that run, one en
       editable: ["a.py"],
       metrics: [{ key: "t.m", better: "higher" }],
       endpoints: [
-        { type: "t.fast", label: "fast", guide: "g.md", driver: "x", timeoutS: 120 },
-        { type: "t.slow", label: "slow", guide: "g.md", site: true },
+        { type: "t.fast", label: "fast", guide: "g.md", driver: "x", scorer: "s", timeoutS: 120 },
+        { type: "t.slow", label: "slow", guide: "g.md", site: true, scorer: "s" },
       ],
     }),
     root: dir,

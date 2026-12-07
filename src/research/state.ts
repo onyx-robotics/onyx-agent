@@ -80,6 +80,18 @@ export interface ExperimentResult {
   /** which measurement it ran with (git.ts measurementOf): only results with the same compare */
   measurement?: string
   logTail: string
+  /**
+   * about its run, from the record (the site's `_onyx/run.json`): how long it took, and what its
+   * driver measured when a scorer judges it. Information, never the experiment's metrics
+   */
+  ran?: { durationS: number | null; numbers: Record<string, number>; staged: boolean }
+  /**
+   * its endpoint is gated: the run of the same commit on the gate's kind of unit that came first
+   * (docs/jobs.md, "Gates"), how it ended, and its metrics when the campaign scores that endpoint
+   */
+  sim?: { on: string; outcome: string; metrics: Record<string, number>; note?: string }
+  /** its endpoint has no scorer: it's its run alone, with a record and no metrics (stages.ts) */
+  unscored?: true
   /** a site's experiment: where its files were downloaded to, and their paths in it */
   filesDir?: string
   files?: string[]
@@ -112,7 +124,7 @@ export interface RunState {
   /** what workers said at the end of a turn (mid-hypothesis), since the var-op last looked */
   turnNotes?: { task: string; turn: number; text: string }[]
   /**
-   * The runner's journal: every job it holds (docs/jobs.md, "The runner's protocol"). Kept here
+   * The runner's journal: every worker's turn it holds (docs/jobs.md, "The runner's protocol"). Kept here
    * so a supervisor that restarts says it still holds them, and carries them on, rather than
    * the platform finding them lost.
    */
@@ -121,13 +133,10 @@ export interface RunState {
 
 export interface HeldJob {
   attempt: number
-  kind: "task" | "experiment"
-  /** the unit it occupies: a worker slot (worker-1 …) or an endpoint's type */
+  /** the worker slot it occupies (worker-1 …) */
   unit: string
   /** a task that's a worker's later turn: the worker it continues (a first turn is its own id) */
   worker?: string
-  /** an experiment's props as assigned (its commit and branch), to run it again */
-  props?: Record<string, unknown>
   /** its end, reported and not yet acknowledged: sent again after a restart */
   report?: Record<string, unknown>
 }

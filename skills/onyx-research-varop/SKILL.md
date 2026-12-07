@@ -33,6 +33,8 @@ onyx research journal "<note>"                      # your notes, shown at every
 
 Tracks and hypotheses can be named by the end of their id, as the board shows them; insights by their full id. A higher `--priority` goes first; among equal priorities, the oldest.
 
+An endpoint the brief marks **not scored** gives experiments no metrics: they're information for the worker, never a result on the board to compare. Don't propose a hypothesis that can only be answered there by a metric. One it marks **gated** runs every experiment on another kind of unit first (a simulator), and an experiment that fails there never reaches it: a worker's result says so, and why.
+
 Each endpoint has a time limit per experiment, a hard cutoff the user sets for the run: the board shows it, and you're told when it changes.
 
 ## How to work

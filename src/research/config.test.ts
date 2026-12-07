@@ -22,8 +22,9 @@ test("a config's endpoints and metrics, as the definitions the run adds to the o
         guide: "g.md",
         site: true,
         icon: "cpu",
+        scorer: "s",
       },
-      { type: "bench.sim", label: "again", guide: "g.md", driver: "x" },
+      { type: "bench.sim", label: "again", guide: "g.md", driver: "x", scorer: "s" },
     ],
   })
   const v = vocabularyOf(cfg)
@@ -51,7 +52,7 @@ const minimal = {
   remote: "r",
   editable: ["a.py"],
   metrics: [{ key: "bench.t", better: "lower" }],
-  endpoints: [{ type: "bench.sim", label: "l", guide: "g.md", driver: "x" }],
+  endpoints: [{ type: "bench.sim", label: "l", guide: "g.md", driver: "x", scorer: "s" }],
 }
 
 test("a run's agents are Claude Code sessions unless its config says, and its models are the CLI's", () => {
