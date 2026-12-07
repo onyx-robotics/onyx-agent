@@ -332,6 +332,8 @@ export interface JobFile {
   expiresAt: string
   /** where it is on the site's own machine, as the site said; null: it didn't */
   sitePath: string | null
+  /** it's in the org's storage (docs/storage.md), and `url` reads it from there */
+  stored?: boolean
 }
 
 /** GET /jobs/:id/files */
