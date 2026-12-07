@@ -16,6 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { createHash } from "node:crypto"
 import { hostname } from "node:os"
 import { dirname, join, normalize, relative } from "node:path"
 
@@ -1252,8 +1253,16 @@ export class Supervisor {
     })
     // this machine's own site: its files are on this disk, in the folder the site said, and are
     // read there (it has no file server). Another machine's are downloaded
+    // ONYX_RESEARCH_FILES=storage reads those in the org's storage from there even here (to
+    // check that path end to end)
+    const fromStorage = process.env.ONYX_RESEARCH_FILES === "storage"
     const local = (l: JobFiles) =>
-      l.site !== null && l.site.id === this.siteId && l.dir !== null ? l.dir : null
+      l.site !== null &&
+      l.site.id === this.siteId &&
+      l.dir !== null &&
+      !(fromStorage && l.files.some((f) => f.stored))
+        ? l.dir
+        : null
     const here = local(listed)
     const why = !ranOk
       ? `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
@@ -1600,6 +1609,10 @@ export interface SiteFile {
   path: string
   sizeBytes: number | null
   url: string | null
+  /** its SHA-256, hex, as the site said: what's downloaded is checked against it */
+  contentHash?: string | null
+  /** it's in the org's storage, and url reads it from there */
+  stored?: boolean
 }
 
 /**
@@ -1629,8 +1642,10 @@ export async function downloadFiles(
     }
     try {
       const res = await fetch(f.url)
-      if (!res.ok) throw new Error(`the site answered ${res.status}`)
+      if (!res.ok) throw new Error(`${f.stored ? "storage" : "the site"} answered ${res.status}`)
       const body = Buffer.from(await res.arrayBuffer())
+      if (f.contentHash && createHash("sha256").update(body).digest("hex") !== f.contentHash)
+        throw new Error("what came isn't what the site recorded (its SHA-256 differs)")
       mkdirSync(dirname(join(dir, path)), { recursive: true })
       writeFileSync(join(dir, path), body)
       total += body.length

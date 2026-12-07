@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -14,6 +15,7 @@ import {
   runFacts,
   Supervisor,
   writeShim,
+  downloadFiles,
 } from "./supervisor"
 
 test("agents' onyx is this onyx, for its research commands only", () => {
@@ -235,4 +237,51 @@ test("an experiment with no scoring is its run alone: not scored, and not waited
   sup["run"].write("workers/w1/scorings.json", {})
   await look()
   expect(sup["state"].results["exp-out"]).toMatchObject({ outcome: "succeeded", unscored: true })
+})
+
+test("files in the org's storage are downloaded, and one whose bytes aren't what the site recorded isn't kept", async () => {
+  const good = Buffer.from("measured\n")
+  const server = Bun.serve({
+    port: 0,
+    fetch: (req) =>
+      new Response(new URL(req.url).pathname === "/missing" ? null : good, {
+        status: new URL(req.url).pathname === "/missing" ? 404 : 200,
+      }),
+  })
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "dl-"))
+    const sha = createHash("sha256").update(good).digest("hex")
+    const base = `http://127.0.0.1:${server.port}`
+    const failed: string[] = []
+    const got = await downloadFiles(
+      [
+        {
+          path: "out/a.txt",
+          sizeBytes: good.length,
+          url: `${base}/a`,
+          contentHash: sha,
+          stored: true,
+        },
+        {
+          path: "out/b.txt",
+          sizeBytes: good.length,
+          url: `${base}/b`,
+          contentHash: "0".repeat(64),
+          stored: true,
+        },
+        { path: "out/c.txt", sizeBytes: 1, url: `${base}/missing`, stored: true },
+      ],
+      dir,
+      (path, why) => failed.push(`${path}: ${why}`)
+    )
+    expect(got).toEqual(["out/a.txt"])
+    expect(readFileSync(join(dir, "out/a.txt"))).toEqual(good)
+    expect(existsSync(join(dir, "out/b.txt"))).toBe(false)
+    expect(failed).toEqual([
+      "out/b.txt: what came isn't what the site recorded (its SHA-256 differs)",
+      "out/c.txt: storage answered 404",
+    ])
+  } finally {
+    server.stop(true)
+  }
 })
