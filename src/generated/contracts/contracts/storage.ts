@@ -100,3 +100,22 @@ export interface SiteUploads {
   /** when the URLs stop working */
   expiresAt: string | null
 }
+
+/** a runner asks for the record a job it holds reads, when it hasn't the files (docs/storage.md) */
+export const siteRecordInput = z
+  .object({
+    job: z.string().uuid(),
+    attempt: z.number().int().min(1),
+  })
+  .strict()
+export type SiteRecordInput = z.infer<typeof siteRecordInput>
+
+/** the record's files: GET each `url`, check its `sha256`, keep it at `path` in the attempt */
+export interface SiteRecord {
+  /** the job whose record it is, and which of its attempts */
+  job: string
+  attempt: number
+  files: { path: string; url: string; sha256: string | null; size: number | null }[]
+  /** when the URLs stop working */
+  expiresAt: string
+}
