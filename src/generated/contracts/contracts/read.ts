@@ -94,6 +94,25 @@ export const queueHistoryQuery = z
 export type QueueHistoryQueryInput = z.input<typeof queueHistoryQuery>
 
 /**
+ * What ended on a site's units (the Sites page's Completed list), newest first, a page at a time:
+ * `after` the last run of the page before (none: the newest).
+ */
+export const siteRunsQuery = z.strictObject({
+  units: z.array(uuid).min(1).max(200),
+  after: z
+    .strictObject({
+      end: z.number().int(),
+      unit: uuid,
+      start: z.number().int(),
+      attempt: z.number().int(),
+    })
+    .nullable()
+    .default(null),
+  limit: z.number().int().min(1).max(200).default(50),
+})
+export type SiteRunsQueryInput = z.input<typeof siteRunsQuery>
+
+/**
  * A series' graph as a tree (docs/tree-design.md): its runs counted at every path of its splits
  * (`compileTreeGraph`: its counts' spec, its total lane and a group per split, in order).
  */
