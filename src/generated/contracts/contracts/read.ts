@@ -201,6 +201,17 @@ export type GraphLineageQueryInput = z.input<typeof graphLineageQuery>
 export const flowItemsQuery = z.strictObject({ ids: z.array(z.guid()).min(1).max(200) })
 
 /**
+ * A queue's items (`/views/queue/items`): those to be filled in (`ids`, as a flow's), and where
+ * these and others wait (`places`: what's on show whose details it holds).
+ */
+export const queueItemsQuery = z
+  .strictObject({
+    ids: z.array(z.guid()).max(200),
+    places: z.array(z.guid()).max(200).default([]),
+  })
+  .refine((q) => q.ids.length + q.places.length > 0, { message: "ids or places" })
+
+/**
  * A series' graph (docs/graph-design.md): its scope's newest items (a plot's scope: the series'
  * lanes over the window) and their edges, both ways, with the neighbours at their other ends.
  */

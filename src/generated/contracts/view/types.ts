@@ -322,8 +322,36 @@ export interface FacetDeltaMessage {
   /** `run`: runs that started or ended (or, in `gone`, were taken back) */
   runs?: RunDelta[]
   gone?: RunDelta[]
-  /** `unit`: units whose state, capacity, word or slots given out changed */
+  /** `unit`, or with a job's change: units whose state, capacity, word or slots given out changed */
   units?: UnitDelta[]
+  /** `job`: jobs submitted, or whose rows say something new, whole */
+  jobs?: JobDelta[]
+}
+
+/** A job's row as it's written, whole (times in ms): the last one a page got is how it is. */
+export interface JobDelta {
+  id: string
+  st: "queued" | "assigned" | "running" | "ended"
+  /** the unit it was given */
+  u: string | null
+  /** the slots it takes */
+  n: number
+  /** the type of unit it waits for */
+  nd: number | null
+  pin: string | null
+  pr: number
+  q: number
+  a: number
+  s: number | null
+  e: number | null
+  /** how it ended */
+  o: string | null
+  f: string | null
+  /** being cancelled */
+  c: boolean
+  name: string | null
+  /** who submitted it */
+  by: string | null
 }
 
 /**
