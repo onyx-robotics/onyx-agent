@@ -108,6 +108,11 @@ export const siteRunsQuery = z.strictObject({
     })
     .nullable()
     .default(null),
+  /**
+   * only those that ended at or after this (µs since the epoch: the newest a list has, which comes
+   * again), the newest `limit`: what's new at its head (`after` is then not given)
+   */
+  since: z.number().int().nullable().default(null),
   limit: z.number().int().min(1).max(200).default(50),
 })
 export type SiteRunsQueryInput = z.input<typeof siteRunsQuery>
