@@ -200,6 +200,28 @@ export const runnerCamera = z.object({
 })
 export type RunnerCamera = z.infer<typeof runnerCamera>
 
+/**
+ * One entry of a site's feed (docs/jobs.md, "A unit's feed"): a step it took, what a driver said
+ * about its unit, or a batch of a job's log (`kind: "log"`, its lines a `[warn] ` or `[error] `
+ * in front where they're that). No unit: the site's own
+ */
+export const runnerFeedEntry = z.object({
+  seq: z.number().int().min(1),
+  at: isoDate,
+  unit: z.string().min(1).max(500).optional(),
+  job: uuid.optional(),
+  attempt: z.number().int().min(1).optional(),
+  kind: z.string().min(1).max(32),
+  level: z.enum(["info", "warn", "error"]),
+  text: z.string().max(20_000),
+})
+
+/** A sync's feed: numbered in the site's stream, each entry checked on its own */
+export const runnerFeed = z.object({
+  stream: uuid,
+  entries: z.array(z.unknown()).max(1000),
+})
+
 export const runnerSyncInput = z.object({
   /** this process: another's on a live lease is refused */
   instance: z.string().min(1).max(128),
@@ -217,6 +239,8 @@ export const runnerSyncInput = z.object({
   /** a clean stop: this sync's reports go in, nothing is assigned, and the lease is given up so
    *  the next process needn't wait it out. Not sent on a crash: the lease protects that */
   leaving: z.boolean().optional(),
+  /** what happens on its units and what their drivers say: `runnerFeed` */
+  feed: z.unknown().optional(),
 })
 export type RunnerSyncInput = z.input<typeof runnerSyncInput>
 
@@ -251,6 +275,8 @@ export interface RunnerSyncResult {
    * LiveKit at `url`), stop the rest. Absent when this onyx-app has no LiveKit
    */
   streams?: RunnerStream[]
+  /** its feed is here up to this number: the site can let it go */
+  feedAck?: number
 }
 
 export interface RunnerStream {
