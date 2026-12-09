@@ -14,7 +14,7 @@
  * reach them as a copy in the run's folder.
  */
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 
 import {
   ensureSiteRunnerAsync,
@@ -36,6 +36,13 @@ const siteStateDir = () =>
     process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? homedir(), ".local", "state"),
     "onyx-site"
   )
+
+/**
+ * Where a job's files are on this machine, from the folder its site says holds them (`dir`, under
+ * the site's state folder: `files/<job>/<attempt>`): in this machine's site's state folder. A site
+ * from before said the machine's own folder, which is used as it is.
+ */
+export const siteFolder = (dir: string) => (isAbsolute(dir) ? dir : join(siteStateDir(), dir))
 
 const slotsOf = (st: SiteStatus | null) =>
   st?.running && st.sync === "ok" ? st.units.filter((u) => u.unit_type === COMPUTE).length : 0

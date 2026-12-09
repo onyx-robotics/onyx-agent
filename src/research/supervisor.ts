@@ -57,7 +57,15 @@ import {
   type WorkerState,
 } from "./state"
 import { selfCommand, shellQuote } from "./self"
-import { COMPUTE, ensureSite, ensureSiteFor, needsOwnSite, siteSlotsNow, siteWatch } from "./site"
+import {
+  COMPUTE,
+  ensureSite,
+  ensureSiteFor,
+  needsOwnSite,
+  siteFolder,
+  siteSlotsNow,
+  siteWatch,
+} from "./site"
 import { boardText, relatedText, type Board } from "./tools"
 
 export const slug = (s: string) =>
@@ -1251,8 +1259,8 @@ export class Supervisor {
       this.log(`experiment ${short(id)}: its files: ${e.message}`)
       return { site: null, dir: null, files: [] } as JobFiles
     })
-    // this machine's own site: its files are on this disk, in the folder the site said, and are
-    // read there (it has no file server). Another machine's are downloaded
+    // this machine's own site: its files are on this disk, in the site's state folder where the
+    // site said (it has no file server), and are read there. Another machine's are downloaded
     // ONYX_RESEARCH_FILES=storage reads those in the org's storage from there even here (to
     // check that path end to end)
     const fromStorage = process.env.ONYX_RESEARCH_FILES === "storage"
@@ -1261,7 +1269,7 @@ export class Supervisor {
       l.site.id === this.siteId &&
       l.dir !== null &&
       !(fromStorage && l.files.some((f) => f.stored))
-        ? l.dir
+        ? siteFolder(l.dir)
         : null
     const here = local(listed)
     const why = !ranOk

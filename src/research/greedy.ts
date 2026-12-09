@@ -20,7 +20,7 @@ import { loadConfig, modelFor } from "./config"
 import { addWorktree, commitAndPush, ensureClone, git, resolveCommit } from "./git"
 import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
 import { preflight } from "./preflight"
-import { ensureSiteFor } from "./site"
+import { ensureSiteFor, siteFolder } from "./site"
 import { experimentJobs, scoringOf } from "./stages"
 import { baseSession } from "./state"
 import { runDirFor } from "./supervisor"
@@ -172,7 +172,7 @@ export async function runGreedy(cfgPath: string, argv: string[]) {
     // its log, in the folder the site says holds the job's files (this machine's site): the
     // scoring's when it was scored, else the run's
     const { dir } = await onyx.jobFiles(last)
-    const logPath = dir ? join(dir, "_onyx", "driver.log") : null
+    const logPath = dir ? join(siteFolder(dir), "_onyx", "driver.log") : null
     const tail = logPath && existsSync(logPath) ? readFileSync(logPath, "utf8").slice(-4000) : ""
     return { ok: job.outcome === "succeeded" && metric.key in metrics, metrics, tail }
   }

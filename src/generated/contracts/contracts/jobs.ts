@@ -409,7 +409,10 @@ export interface JobFile {
   /** a link to download it, good until expiresAt; null: its site has no file server */
   url: string | null
   expiresAt: string
-  /** where it is on the site's own machine, as the site said; null: it didn't */
+  /**
+   * where it is on its site, under the site's state folder (`files/<job>/<attempt>/<path>`); null:
+   * the site didn't say. On the machine that ran it: in the site's state folder, joined with this
+   */
   sitePath: string | null
   /** it's in the org's storage (docs/storage.md), and `url` reads it from there */
   stored?: boolean
@@ -419,12 +422,15 @@ export interface JobFile {
 export interface JobFiles {
   /** the site that holds them; null: the job left no files on a site */
   site: { id: string; name: string } | null
-  /** the folder on the site's own machine that holds them, as the site said */
+  /**
+   * the folder on its site that holds them, under the site's state folder (`files/<job>/<attempt>`),
+   * never the machine's own folders: a research run on that machine joins it to its site's
+   */
   dir: string | null
   files: JobFile[]
 }
 
-/** what a site says of a file's folder on its machine (a ref's `dir` prop): an absolute path */
+/** the longest a site may say a file's folder is (a ref's `dir` prop), before it's cut to `files/<job>/<attempt>` */
 export const SITE_DIR_MAX = 1000
 
 /** The ref system a site-runner reports its files under: `<job>/<attempt>/<path>` on its file server. */

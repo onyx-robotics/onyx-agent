@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { ensureSite, ensureSiteFor, COMPUTE, siteWatch } from "./site"
+import { ensureSite, ensureSiteFor, COMPUTE, siteFolder, siteWatch } from "./site"
 
 const env = { ...process.env }
 let dir: string
@@ -144,4 +144,11 @@ test("a site that stops under a run is said once, tried again at every check, an
   await watch.check()
   expect(said.filter((m) => m.includes("stopped answering"))).toHaveLength(2)
   expect(said.filter((m) => m.includes("is back"))).toHaveLength(2)
+})
+
+test("a job's files on this machine: the folder its site says, in this machine's site's state folder", () => {
+  process.env.ONYX_SITE_STATE_DIR = join(dir, "state")
+  expect(siteFolder("files/j/1")).toBe(join(dir, "state", "files", "j", "1"))
+  // a site from before said the machine's own folder: used as it is
+  expect(siteFolder("/srv/onyx/files/j/1")).toBe("/srv/onyx/files/j/1")
 })

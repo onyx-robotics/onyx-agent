@@ -34,7 +34,7 @@ import { loadConfig, type LoadedConfig } from "./config"
 import { ensureClone, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
 import { sideClient, signIn } from "./platform"
-import { COMPUTE, ensureSite } from "./site"
+import { COMPUTE, ensureSite, siteFolder } from "./site"
 import { scoringLink } from "./stages"
 import { downloadFiles, runDirFor, runFacts, slug } from "./supervisor"
 
@@ -71,9 +71,10 @@ async function filesOf(onyx: OnyxClient, id: string): Promise<Listed> {
 /** A job's files into dir: copied when its site's folder is on this disk, downloaded when not. */
 async function fetchInto(listed: Listed, dir: string): Promise<string[]> {
   mkdirSync(dir, { recursive: true })
-  if (listed.dir !== null && existsSync(listed.dir))
+  const here = listed.dir === null ? null : siteFolder(listed.dir)
+  if (here !== null && existsSync(here))
     try {
-      cpSync(listed.dir, dir, { recursive: true })
+      cpSync(here, dir, { recursive: true })
       return filesIn(dir)
     } catch {
       // there, but not this user's to read (a site run by another user): download it instead
