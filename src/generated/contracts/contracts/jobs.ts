@@ -185,6 +185,21 @@ export const runnerReport = z.object({
     .optional(),
 })
 
+/** A camera a site offers (docs/cameras.md): it publishes it only while someone watches. */
+export const CAMERA_QUALITIES = ["low", "high"] as const
+export const runnerCamera = z.object({
+  /** its name for the camera, unique to the site */
+  key: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,99}$/),
+  name: z.string().min(1).max(200).optional(),
+  /** the unit it watches, by the site's key for it; none: the site itself */
+  unit: z.string().min(1).max(200).optional(),
+  qualities: z.array(z.enum(CAMERA_QUALITIES)).min(1).max(2),
+  /** whether the site can read it: false says why in `reason` */
+  ok: z.boolean().default(true),
+  reason: z.string().max(500).optional(),
+})
+export type RunnerCamera = z.infer<typeof runnerCamera>
+
 export const runnerSyncInput = z.object({
   /** this process: another's on a live lease is refused */
   instance: z.string().min(1).max(128),
@@ -197,6 +212,8 @@ export const runnerSyncInput = z.object({
   reports: z.array(z.unknown()).max(1000).default([]),
   /** take at most this many new jobs */
   maxAssign: z.number().int().min(0).max(500).default(100),
+  /** every camera it offers, each call (only a change costs anything); absent: it has none to say */
+  cameras: z.array(runnerCamera).max(32).optional(),
   /** a clean stop: this sync's reports go in, nothing is assigned, and the lease is given up so
    *  the next process needn't wait it out. Not sent on a crash: the lease protects that */
   leaving: z.boolean().optional(),
@@ -229,6 +246,42 @@ export interface RunnerSyncResult {
   nextInMs: number
   /** how long without a successful sync before its jobs with retries left must stop */
   leaseMs: number
+  /**
+   * the cameras someone is watching, and in which qualities: publish these (with `token`, into
+   * LiveKit at `url`), stop the rest. Absent when this onyx-app has no LiveKit
+   */
+  streams?: RunnerStream[]
+}
+
+export interface RunnerStream {
+  /** the site's key for the camera */
+  camera: string
+  qualities: (typeof CAMERA_QUALITIES)[number][]
+  /** LiveKit's address */
+  url: string
+  /** lets it publish into this camera's room, and nothing else; good to join for 10 minutes */
+  token: string
+}
+
+/** A unit's camera, for someone who can see the unit (GET /units/camera). */
+export interface UnitCamera {
+  id: string
+  name: string | null
+  qualities: (typeof CAMERA_QUALITIES)[number][]
+  ok: boolean
+  reason: string | null
+}
+
+export const watchCameraInput = z.object({ quality: z.enum(CAMERA_QUALITIES) })
+
+/** POST /cameras/{id}/watch: keep watching for a while more, and how to. */
+export interface CameraWatch {
+  url: string
+  /** lets the viewer watch this camera's room, and nothing else, for 10 minutes */
+  token: string
+  room: string
+  /** when to send the next heartbeat */
+  againInMs: number
 }
 
 /** POST /jobs/queue/pause: a reason, if given, goes in the org's events */
