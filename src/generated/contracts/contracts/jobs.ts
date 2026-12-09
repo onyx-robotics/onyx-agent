@@ -202,8 +202,8 @@ export type RunnerCamera = z.infer<typeof runnerCamera>
 
 /**
  * One entry of a site's feed (docs/jobs.md, "A unit's feed"): a step it took, what a driver said
- * about its unit, or a batch of a job's log (`kind: "log"`, its lines a `[warn] ` or `[error] `
- * in front where they're that). No unit: the site's own
+ * about its unit, or a batch of a job's log (`kind: "log"`, lines of one level and one source,
+ * plain: the card draws both). No unit: the site's own
  */
 export const runnerFeedEntry = z.object({
   seq: z.number().int().min(1),
@@ -213,6 +213,9 @@ export const runnerFeedEntry = z.object({
   attempt: z.number().int().min(1).optional(),
   kind: z.string().min(1).max(32),
   level: z.enum(["info", "warn", "error"]),
+  /** whose it is: the site's, the driver's, or the job's (what a process it runs prints); none
+   *  (a site from before): a step is the site's, a log the driver's */
+  source: z.enum(["site", "driver", "job"]).optional(),
   text: z.string().max(20_000),
 })
 

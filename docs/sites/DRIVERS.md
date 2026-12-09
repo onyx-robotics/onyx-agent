@@ -167,7 +167,7 @@ out/                empty
 
 **2. It calls the instance:** `check(inp)`, then `reset()` if the unit is physical, then `run(inp, out, ctx)`. `ctx` is the job's context:
 
-- `ctx.log(line)` writes a line to the job's log, shown live.
+- `ctx.log(line, level)` writes a line to the job's log, shown live. Only what happened: the site adds its level, time and source, shown as `[WARN]  [16:25:34] [driver]: joint 3 warm`.
 - `ctx.progress(name=value)` sends a live number.
 - `ctx.wait(seconds)` sleeps but wakes at once on a stop, and returns True if stopped. Use it instead of `time.sleep`.
 - `ctx.cancelled` is True once a stop was asked for, or the deadline passed.
