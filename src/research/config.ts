@@ -24,7 +24,8 @@ const endpoint = z.object({
   /**
    * what runs one experiment: a command, run in a checkout of the experiment's commit with the
    * packet's path appended. It prints its log, and what it writes to `$ONYX_OUT` is kept: the
-   * experiment's record. It judges nothing: no number it prints or reports is a metric. Unused
+   * experiment's record. It judges nothing: no number it prints or reports is a metric. With
+   * `records`, the file `$ONYX_RECORDS` names lists the run's kept records and where each is. Unused
    * for a site's endpoint, whose driver runs the experiment
    */
   run: z.string().default(""),
@@ -40,6 +41,13 @@ const endpoint = z.object({
    * their record and no metrics, as information, and can be scored once it has one (rescore)
    */
   scorer: z.string().default(""),
+  /**
+   * its experiments read the records the run has kept so far (an analysis of them, say): each is
+   * sent the list of them (state.ts recordRefs), and the site that runs it finds every one, in
+   * its own store or the org's storage, before the experiment starts (`$ONYX_RECORDS`). Off by
+   * default: an experiment that reads none shouldn't have a site fetch them
+   */
+  records: z.boolean().default(false),
   /**
    * no longer a campaign's to set: a gate is the org's, set by an admin on a kind of unit, and
    * applied by the app to every job (docs/jobs.md, "Gates")

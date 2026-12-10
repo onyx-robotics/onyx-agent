@@ -18,7 +18,7 @@ import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
 import { experimentJobs, gateScoring, scored, scoringOf } from "./stages"
-import { runFromEnv, type ExperimentResult, type RunDir } from "./state"
+import { recordJobs, runFromEnv, type ExperimentResult, type RunDir } from "./state"
 
 export interface Board {
   tracks: { id: string; name: string; why: string; status: string; weight: number }[]
@@ -582,6 +582,8 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
         name: o.m.slice(0, 500),
         summary: o.m.slice(0, 4000),
         props: { base_commit: w.baseCommit, packet: o.packet ?? null, kind, measurement },
+        // for an endpoint that reads the run's records: which there are, as of now
+        ...(ep.records ? { records: recordJobs(s.results) } : {}),
         priority: -inFlight,
         links: [
           { rel: "tests", dst: w.hypothesis },

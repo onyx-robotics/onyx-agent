@@ -56,6 +56,12 @@ export interface ExperimentSpec {
   summary?: string
   /** what every stage's props carry: the packet, the kind, the measurement, the base commit */
   props: Record<string, unknown>
+  /**
+   * the run's kept records, oldest first, by job (state.ts recordJobs): sent with the run of an
+   * endpoint that reads them (`records` in its config) and with no other. The site that runs it
+   * finds each before it starts
+   */
+  records?: string[]
   priority?: number
   links?: { rel: string; dst: string }[]
   createdBy?: string
@@ -67,6 +73,22 @@ const unitOf = (ep: Endpoint) => (ep.site ? ep.type : COMPUTE)
 
 /** Whether an endpoint's experiments are scored: it names a scorer. */
 export const scored = (ep: Endpoint) => ep.scorer.trim() !== ""
+
+/**
+ * How many records one experiment can name. A job's props are small (the app's JOB_PROPS_MAX,
+ * 16 KiB) and a job id is 39 bytes of them, so a few hundred fit beside the rest.
+ */
+export const RECORDS_MAX = 300
+
+/**
+ * The records an experiment reads, as its props name them: the newest RECORDS_MAX when the run
+ * has kept more, with how many older ones were left out said beside them, so whatever reads the
+ * list knows it isn't the whole run's and never takes it for that.
+ */
+export function recordsProps(jobs: string[]) {
+  const left = Math.max(0, jobs.length - RECORDS_MAX)
+  return { records: jobs.slice(left), ...(left ? { records_left_out: left } : {}) }
+}
 
 /** The jobs of an experiment, in the order they run: the experiment (its run), then its scoring. */
 export function experimentJobs(x: ExperimentSpec): StageJob[] {
@@ -82,6 +104,7 @@ export function experimentJobs(x: ExperimentSpec): StageJob[] {
     props: {
       ...propsOn(x, ep),
       stage: "run",
+      ...(ep.records ? recordsProps(x.records ?? []) : {}),
       // what a site fetches; the ref for remotes that refuse fetching by sha
       git: { url: x.remote, commit: x.commit, ref: x.branch },
     },

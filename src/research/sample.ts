@@ -35,7 +35,8 @@ import { ensureClone, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
 import { sideClient, signIn } from "./platform"
 import { COMPUTE, ensureSite, siteFolder } from "./site"
-import { scoringLink } from "./stages"
+import { recordsProps, scoringLink } from "./stages"
+import { recordJobs, type RunState } from "./state"
 import { downloadFiles, runDirFor, runFacts, slug } from "./supervisor"
 
 type Endpoint = LoadedConfig["endpoints"][number]
@@ -142,6 +143,11 @@ export async function sample(cfgPath: string, argv: string[]): Promise<number> {
         git_sha: commit,
         branch: cfg.baseBranch,
         time_limit_s: timeLimits(run, cfg)[ep.type] ?? ep.timeoutS,
+        // an endpoint that reads the run's records is given them as an experiment is (stages.ts):
+        // what the run has kept so far, none before its first run
+        ...(ep.records
+          ? recordsProps(recordJobs(run.read<RunState>("state.json")?.results ?? {}))
+          : {}),
         git: { url: cfg.remote, commit, ref: cfg.baseBranch },
       },
     },

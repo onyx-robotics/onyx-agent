@@ -101,11 +101,16 @@ export interface SiteUploads {
   expiresAt: string | null
 }
 
-/** a runner asks for the record a job it holds reads, when it hasn't the files (docs/storage.md) */
+/**
+ * a runner asks for a record a job it holds reads, when it hasn't the files (docs/storage.md):
+ * the one the job names (`record`, a scoring), or with `record` here, that one of the several it
+ * names (`records`)
+ */
 export const siteRecordInput = z
   .object({
     job: z.string().uuid(),
     attempt: z.number().int().min(1),
+    record: z.string().uuid().optional(),
   })
   .strict()
 export type SiteRecordInput = z.infer<typeof siteRecordInput>

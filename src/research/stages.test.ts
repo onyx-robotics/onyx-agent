@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { researchConfig } from "./config"
-import { experimentJobs, gateScoring, scoringOf } from "./stages"
+import { experimentJobs, gateScoring, RECORDS_MAX, scoringOf } from "./stages"
 
 const config = (endpoints: Record<string, unknown>[]) =>
   researchConfig.parse({
@@ -13,7 +13,7 @@ const config = (endpoints: Record<string, unknown>[]) =>
     endpoints: endpoints.map((e) => ({ label: "l", guide: "g.md", ...e })),
   })
 
-function jobsOf(endpoints: Record<string, unknown>[], type: string) {
+function jobsOf(endpoints: Record<string, unknown>[], type: string, records?: string[]) {
   const cfg = config(endpoints)
   let n = 0
   return experimentJobs({
@@ -26,6 +26,7 @@ function jobsOf(endpoints: Record<string, unknown>[], type: string) {
     timeLimits: {},
     name: "raise kp",
     props: { kind: "measure", packet: null },
+    records,
     links: [{ rel: "tests", dst: "hyp" }],
     newId: () => `new-${++n}`,
   })
@@ -126,4 +127,53 @@ test("the run in front of a gated experiment is scored by the campaign's scorer 
     // judged from the commit the experiment's own scorer is taken from, not the commit under test
     git: { commit: "ba5e" },
   })
+})
+
+test("an endpoint that reads the run's records is sent which there are, by job; no other endpoint, and no scoring, is", () => {
+  const kept = ["job-1", "job-2"]
+  // it says so in its config: its run names them, for the site that runs it to find
+  const [reads, score] = jobsOf(
+    [{ type: "bench.analysis", run: "sh analyse.sh", scorer: "python judge.py", records: true }],
+    "bench.analysis",
+    kept
+  )
+  expect(reads!.props.records).toEqual(kept)
+  expect("records_left_out" in reads!.props).toBe(false)
+  // its scoring reads the one record it scores
+  expect(score!.props.records).toBeUndefined()
+  expect(score!.props.record).toEqual({ job: "exp" })
+  // a site's endpoint may read them too: a reference means the same on any machine
+  const [onSite] = jobsOf([{ type: "arm.replay", site: true, records: true }], "arm.replay", kept)
+  expect(onSite!.props.records).toEqual(kept)
+  // one that doesn't say so is sent none, whatever the run has kept: nothing is fetched for it
+  const [plain] = jobsOf([{ type: "arm.sim", site: true }], "arm.sim", kept)
+  expect("records" in plain!.props).toBe(false)
+  // a run with nothing kept yet: an empty list, not a missing one
+  const [first] = jobsOf(
+    [{ type: "bench.analysis", run: "sh analyse.sh", records: true }],
+    "bench.analysis"
+  )
+  expect(first!.props.records).toEqual([])
+})
+
+test("more records than a job's props hold: the newest are named, and how many older ones are not is said", () => {
+  const kept = Array.from({ length: RECORDS_MAX + 7 }, (_, i) => `job-${i}`)
+  const [reads] = jobsOf(
+    [{ type: "bench.analysis", run: "sh analyse.sh", records: true }],
+    "bench.analysis",
+    kept
+  )
+  const named = reads!.props.records as string[]
+  expect(named).toHaveLength(RECORDS_MAX)
+  expect(named[0]).toBe("job-7")
+  expect(named.at(-1)).toBe(`job-${RECORDS_MAX + 6}`)
+  expect(reads!.props.records_left_out).toBe(7)
+  // ids as the app makes them, with the rest of an experiment's props: within what a job may carry
+  const ids = kept.map((_, i) => `01a25caf-e35b-7004-a6a1-${String(i).padStart(12, "0")}`)
+  const [real] = jobsOf(
+    [{ type: "bench.analysis", run: "sh analyse.sh", records: true }],
+    "bench.analysis",
+    ids
+  )
+  expect(JSON.stringify(real!.props).length).toBeLessThan(16 * 1024 - 2048)
 })

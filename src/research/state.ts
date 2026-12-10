@@ -98,6 +98,19 @@ export interface ExperimentResult {
   endedAt: number
 }
 
+/**
+ * The run's kept records, oldest first, each by the job whose record it is (an experiment is its
+ * own run: stages.ts): every experiment that ended and left files, however it ended. By
+ * reference only. No folder of this machine is named: the site that runs whatever reads them
+ * finds each one, in its own store or the org's storage.
+ */
+export function recordJobs(results: Record<string, ExperimentResult>): string[] {
+  return Object.values(results)
+    .filter((r) => (r.files?.length ?? 0) > 0)
+    .sort((a, b) => a.endedAt - b.endedAt || a.id.localeCompare(b.id))
+    .map((r) => r.id)
+}
+
 export interface RunState {
   campaign: string
   /** the supervisor's own agent (its API key's) */
