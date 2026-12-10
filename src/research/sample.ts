@@ -178,10 +178,18 @@ export async function sample(cfgPath: string, argv: string[]): Promise<number> {
   return job.outcome === "succeeded" ? 0 : 1
 }
 
+/**
+ * What a program printed, from a line of a job's log as its site keeps it: each line there is
+ * `[LEVEL]  [time] [source]: text` (the site runner's `format_line`). A line that isn't one is
+ * itself, so a program's plain output reads the same.
+ */
+const logText = (line: string) => line.replace(/^\[[A-Z]+\]\s+(?:\[[^\]]*\]\s+)?\[[^\]]*\]:\s*/, "")
+
 /** The metrics on a scorer's last `METRICS {json}` line, and which of the config's are missing. */
 export function scored(output: string, declared: string[]) {
   const line = output
     .split("\n")
+    .map(logText)
     .filter((l) => l.startsWith("METRICS "))
     .at(-1)
   let metrics: Record<string, number> = {}
