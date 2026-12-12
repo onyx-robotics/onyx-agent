@@ -1,5 +1,6 @@
 /** `onyx site`: onyx-site through the onyx command (site.ts). */
 import { expect, test } from "bun:test"
+import { readConfig } from "../config"
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -51,15 +52,30 @@ test("every argument goes to onyx-site, its flags too, with the name it's called
   expect(r.code).toBe(3)
 })
 
-test("on a machine that isn't a site for others, up makes the user's own site, with the sign-in they have", async () => {
+test.each([
+  ["research", ["up"], "up --personal"],
+  ["all", ["up", "--shared", "--name", "Rig"], "up --name Rig"],
+  ["research", ["status"], "status"],
+] as const)("site role %s forwards %s", async (role, args, forwarded) => {
   const config = join(mkdtempSync(join(tmpdir(), "onyx-cfg-")), "config.json")
-  const env = { PATH: `${fakeSite()}:/usr/bin:/bin`, ONYX_CONFIG: config }
-  expect((await onyx(["site", "up"], env)).out).toContain("args: up --personal")
-  // unless it's asked to be one for others: an admin approves that
-  const shared = (await onyx(["site", "up", "--shared", "--name", "Rig"], env)).out
-  expect(shared).toContain("args: up --name Rig\n")
-  // other commands go as they are
-  expect((await onyx(["site", "status"], env)).out).toContain("args: status\n")
+  writeFileSync(config, JSON.stringify({ current: null, profiles: {}, role }))
+  const r = await onyx(["site", ...args], {
+    PATH: `${fakeSite()}:/usr/bin:/bin`,
+    ONYX_CONFIG: config,
+  })
+  expect(r.out).toContain(`args: ${forwarded}\n`)
+})
+
+test("a research machine refuses a shared site before invoking the executable", async () => {
+  const config = join(mkdtempSync(join(tmpdir(), "onyx-cfg-")), "config.json")
+  writeFileSync(config, JSON.stringify({ current: null, profiles: {}, role: "research" }))
+  const refused = await onyx(["site", "up", "--shared"], {
+    PATH: `${fakeSite()}:/usr/bin:/bin`,
+    ONYX_CONFIG: config,
+  })
+  expect(refused.code).toBe(2)
+  expect(refused.err + refused.out).toContain("onyx setup --role site")
+  expect(refused.out).not.toContain("args:")
 })
 
 test("without onyx-site or uv to install it with, it says how to get it", async () => {
@@ -68,4 +84,29 @@ test("without onyx-site or uv to install it with, it says how to get it", async 
   const r = await onyx(["site", "up"], { PATH: empty, ONYX_CONFIG: config })
   expect(r.code).not.toBe(0)
   expect(r.err).toContain("uv tool install onyx-site")
+})
+
+test("onyx setup --role site remembers it, and asks nothing of research's", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "onyx-role-")), "config.json")
+  const r = await onyx(["setup", "--role", "site"], { ONYX_CONFIG: path, PATH: "/usr/bin:/bin" })
+  const body = JSON.parse(r.out) as { role: string; steps: { step: string }[] }
+  expect(body.role).toBe("site")
+  expect(body.steps.map((s) => s.step)).toEqual(["git", "site runner"])
+  expect(readConfig(path).role).toBe("site")
+  // no sign-in is asked of a site, so none missing is no failure
+  expect(r.code).toBe(0)
+  expect(
+    (await onyx(["setup", "--role", "lab"], { ONYX_CONFIG: path, PATH: "/usr/bin:/bin" })).code
+  ).toBe(2)
+})
+
+test("onyx status says what's here without changing anything", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "onyx-role-")), "config.json")
+  const r = await onyx(["status"], { ONYX_CONFIG: path, PATH: "/usr/bin:/bin" })
+  expect(r.code).toBe(0)
+  const s = JSON.parse(r.out) as Record<string, unknown>
+  expect(s.role).toBe("all")
+  expect(s.signedIn).toBeNull()
+  expect(s.onyxSite).toBeNull() // none on this PATH
+  expect(s.site).toBeNull()
 })

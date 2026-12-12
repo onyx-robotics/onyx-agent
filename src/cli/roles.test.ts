@@ -1,30 +1,31 @@
 /** A machine's role decides the commands onyx offers on it (run.ts, config.ts). */
 import { expect, test } from "bun:test"
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { readConfig, writeConfig } from "./config"
-import { offered } from "./run"
+import { offered, run } from "./run"
 
-const ROOT = join(import.meta.dir, "../..")
-const MAIN = [process.execPath, "--no-env-file", join(ROOT, "src/cli/main.ts")]
-const clean = Object.fromEntries(
-  Object.entries(process.env).filter(([k]) => !k.startsWith("ONYX_"))
-)
-
-async function onyx(args: string[], config: string, path = "/usr/bin:/bin") {
-  const p = Bun.spawn([...MAIN, ...args], {
-    cwd: tmpdir(),
-    env: { ...clean, ONYX_CONFIG: config, PATH: path },
-    stdout: "pipe",
-    stderr: "pipe",
+// Role selection and help are CLI behavior. Only commands probing the actual PATH
+// need a child process (commands/site.test.ts).
+async function onyx(args: string[], config: string) {
+  let out = ""
+  let err = ""
+  const code = await run(args, {
+    env: { ONYX_CONFIG: config },
+    isTTY: false,
+    stdout: (s) => {
+      out += s
+    },
+    stderr: (s) => {
+      err += s
+    },
+    stdin: async function* () {},
+    prompt: async () => null,
+    sleep: async () => {},
   })
-  const [out, err] = await Promise.all([
-    new Response(p.stdout).text(),
-    new Response(p.stderr).text(),
-  ])
-  return { code: await p.exited, out, err }
+  return { code, out, err }
 }
 
 test("a site has its site's commands, a research machine all but a shared site's, and every machine the common ones", () => {
@@ -84,54 +85,9 @@ test("with no role, a machine has every command, as before", async () => {
     expect(help.out).toContain(`  ${cmd} `)
 })
 
-test("onyx setup --role site remembers it, and asks nothing of research's", async () => {
-  const path = join(mkdtempSync(join(tmpdir(), "onyx-role-")), "config.json")
-  const r = await onyx(["setup", "--role", "site"], path)
-  const body = JSON.parse(r.out) as { role: string; steps: { step: string }[] }
-  expect(body.role).toBe("site")
-  expect(body.steps.map((s) => s.step)).toEqual(["git", "site runner"])
-  expect(readConfig(path).role).toBe("site")
-  // no sign-in is asked of a site, so none missing is no failure
-  expect(r.code).toBe(0)
-  expect((await onyx(["setup", "--role", "lab"], path)).code).toBe(2)
-})
-
-test("onyx status says what's here without changing anything", async () => {
-  const path = join(mkdtempSync(join(tmpdir(), "onyx-role-")), "config.json")
-  const r = await onyx(["status"], path)
-  expect(r.code).toBe(0)
-  const s = JSON.parse(r.out) as Record<string, unknown>
-  expect(s.role).toBe("all")
-  expect(s.signedIn).toBeNull()
-  expect(s.onyxSite).toBeNull() // none on this PATH
-  expect(s.site).toBeNull()
-})
-
-/** A folder with an onyx-site that says what it was given. */
-function fakeSite(): string {
-  const bin = mkdtempSync(join(tmpdir(), "onyx-role-bin-"))
-  writeFileSync(
-    join(bin, "onyx-site"),
-    '#!/bin/sh\n[ "$1" = --version ] && { echo "onyx-site 0"; exit 0; }\necho "args: $*"\n'
-  )
-  chmodSync(join(bin, "onyx-site"), 0o755)
-  return bin
-}
-
-test("a research machine starts its own site by default and refuses a shared site before invoking it", async () => {
+test("a research machine offers personal sites and research", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "onyx-role-")), "config.json")
   writeConfig(path, { role: "research", current: null, profiles: {} })
-  const bin = fakeSite()
-  const site = (...args: string[]) => onyx(["site", ...args], path, `${bin}:/usr/bin:/bin`)
-  // The argument matrix is covered by offered() above. Exercise the process boundary once
-  // each way, including the implicit --personal and the absence of side effects on refusal.
-  const up = await site("up")
-  expect(up.code).toBe(0)
-  expect(up.out).toContain("args: up --personal")
-  const refused = await site("up", "--shared")
-  expect(refused.code).toBe(2)
-  expect(refused.err + refused.out).toContain("onyx setup --role site")
-  expect(refused.out).not.toContain("args:")
   const help = await onyx(["help", "--human"], path)
   expect(help.out).toContain("  site ")
   expect(help.out).toContain("  research ")
