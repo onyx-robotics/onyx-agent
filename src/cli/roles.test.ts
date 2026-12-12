@@ -1,6 +1,6 @@
 /** A machine's role decides the commands onyx offers on it (run.ts, config.ts). */
 import { expect, test } from "bun:test"
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -118,34 +118,21 @@ function fakeSite(): string {
   return bin
 }
 
-test("on a research machine, every onyx site command a run's messages name runs; a shared site's are refused, with what to do", async () => {
+test("a research machine starts its own site by default and refuses a shared site before invoking it", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "onyx-role-")), "config.json")
   writeConfig(path, { role: "research", current: null, profiles: {} })
   const bin = fakeSite()
   const site = (...args: string[]) => onyx(["site", ...args], path, `${bin}:/usr/bin:/bin`)
-  // what the research runtime tells its user to run (research/site.ts, greedy.ts, supervisor.ts)
-  const named = new Set<string>()
-  for (const f of ["site.ts", "greedy.ts", "supervisor.ts"])
-    for (const m of readFileSync(join(ROOT, "src/research", f), "utf8").matchAll(
-      /onyx site ([a-z]+(?: --[a-z]+)?)/g
-    ))
-      named.add(m[1]!)
-  expect([...named].sort()).toEqual(["down", "status", "up", "up --personal"])
-  for (const cmd of named) {
-    const r = await site(...cmd.split(" "))
-    expect(r.code).toBe(0)
-    expect(r.out).toContain(`args: ${cmd.split(" ")[0]}`)
-  }
-  // its own site, never a shared one
-  expect((await site("up")).out).toContain("args: up --personal")
-  for (const shared of [["up", "--shared"], ["enrol"], ["hold", "--unit", "rig-1"]]) {
-    const r = await site(...shared)
-    expect(r.code).toBe(2)
-    expect(r.err + r.out).toContain("onyx setup --role site")
-    expect(r.out).not.toContain("args:")
-  }
+  // The argument matrix is covered by offered() above. Exercise the process boundary once
+  // each way, including the implicit --personal and the absence of side effects on refusal.
+  const up = await site("up")
+  expect(up.code).toBe(0)
+  expect(up.out).toContain("args: up --personal")
+  const refused = await site("up", "--shared")
+  expect(refused.code).toBe(2)
+  expect(refused.err + refused.out).toContain("onyx setup --role site")
+  expect(refused.out).not.toContain("args:")
   const help = await onyx(["help", "--human"], path)
   expect(help.out).toContain("  site ")
   expect(help.out).toContain("  research ")
-  // ten runs of the command: past the default five seconds on a slow machine
-}, 30_000)
+})

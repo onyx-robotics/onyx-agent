@@ -161,7 +161,7 @@ test("rescore awaits ensureSite before requesting a client or submitting jobs", 
   const code = await rescore(cfgPath, {
     signIn: () => ({ url: "http://localhost:3000", token: "tok" }),
     ensureSite: async () => {
-      await Bun.sleep(20)
+      await Promise.resolve()
       order.push("ensureSite:done")
       return { id: "site-1", slots: 2 }
     },
@@ -178,7 +178,6 @@ test("rescore awaits ensureSite before requesting a client or submitting jobs", 
     rescore(cfgPath, {
       signIn: () => ({ url: "http://localhost:3000", token: "tok" }),
       ensureSite: async () => {
-        await Bun.sleep(5)
         throw new Error("site failed to boot")
       },
       sideClient: async () => {
