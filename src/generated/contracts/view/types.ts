@@ -318,54 +318,9 @@ export interface FacetDeltaMessage {
    * `job`: from the job fold, ids only: any of the others, and an order or a unit's availability;
    * `edges`: an edge from or to each was added, closed or removed (a graph reads their edges again)
    */
-  what?: "item" | "metrics" | "refs" | "job" | "edges" | "run" | "unit"
-  /** `run`: runs that started or ended (or, in `gone`, were taken back) */
-  runs?: RunDelta[]
-  gone?: RunDelta[]
-  /** `unit`, or with a job's change: units whose state, capacity, word or slots given out changed */
+  what?: "item" | "metrics" | "refs" | "job" | "edges" | "unit"
+  /** `unit`: units whose state, capacity, word or slots given out changed */
   units?: UnitDelta[]
-  /** `job`: jobs submitted, or whose rows say something new, whole */
-  jobs?: JobDelta[]
-}
-
-/** A job's row as it's written, whole (times in ms): the last one a page got is how it is. */
-export interface JobDelta {
-  id: string
-  st: "queued" | "assigned" | "running" | "ended"
-  /** the unit it was given */
-  u: string | null
-  /** the slots it takes */
-  n: number
-  /** the type of unit it waits for */
-  nd: number | null
-  pin: string | null
-  pr: number
-  q: number
-  a: number
-  s: number | null
-  e: number | null
-  /** how it ended */
-  o: string | null
-  f: string | null
-  /** being cancelled */
-  c: boolean
-  name: string | null
-  /** who submitted it */
-  by: string | null
-}
-
-/**
- * A job's attempt on a unit, as it's written (times in ms; `e` null while it runs). Of a job the
- * viewer can't see (sent to everyone, as the unit's), no job or attempt.
- */
-export interface RunDelta {
-  j: string | null
-  a: number | null
-  u: string
-  /** the slots it holds */
-  n: number
-  s: number
-  e: number | null
 }
 
 /** A unit as it is now: what a page shows of it, and how many of its slots are given out. */

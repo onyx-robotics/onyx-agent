@@ -45,34 +45,8 @@ export const neighboursQuery = z.object({
 })
 export type NeighboursQueryInput = z.input<typeof neighboursQuery>
 
-/** A series' flow (docs/jobs.md): what's waiting, running and just finished among its items. */
-export const flowQuery = z.strictObject({
-  spec: viewSpec,
-  /** the series' lanes: any of them (none: every item of the view) */
-  lanes: z.array(z.string().min(1)).max(500),
-  /** the element and header keys the view shows (its display frontier) */
-  shown: z.array(z.string().min(1)).max(5000),
-  /** how much of the queue's head, how many running and how many of the newest finished to send */
-  head: z.number().int().min(1).max(1024).default(256),
-  running: z.number().int().min(1).max(1024).default(256),
-  done: z.number().int().min(1).max(200).default(100),
-})
-export type FlowQueryInput = z.input<typeof flowQuery>
-
 /**
- * A card's queue (docs/jobs.md, "The queue"; @onyx/core/view queue.ts): its flow, and what a flow
- * doesn't say (places in line, what finished in the last hour, the units serving it, estimates).
- */
-export const queueQuery = z.strictObject({
-  ...flowQuery.shape,
-  /** how many of what finished in the last hour to send in full, newest first */
-  finished: z.number().int().min(1).max(500).default(200),
-})
-export type QueueQueryInput = z.input<typeof queueQuery>
-
-/**
- * A card's queue over a window of the past (docs/jobs.md, "Runs and busy time"): its units' busy
- * time in bins, their state over it, and with `runs`, the runs on them (the card's marked).
+ * Units' busy time, state, and runs over a window of the past (`POST /views/queue/history`):
  * `from` and `to` are ms, on `bin`'s boundaries.
  */
 export const queueHistoryQuery = z
@@ -225,20 +199,6 @@ export type GraphCampaignQueryInput = z.input<typeof graphCampaignQuery>
 /** A campaign's lineage (items/graph-lineage.ts): what each of its runs built on. */
 export const graphLineageQuery = z.strictObject({ campaign: z.guid() })
 export type GraphLineageQueryInput = z.input<typeof graphLineageQuery>
-
-/** What a flow's new items are, past what a delta says. */
-export const flowItemsQuery = z.strictObject({ ids: z.array(z.guid()).min(1).max(200) })
-
-/**
- * A queue's items (`/views/queue/items`): those to be filled in (`ids`, as a flow's), and where
- * these and others wait (`places`: what's on show whose details it holds).
- */
-export const queueItemsQuery = z
-  .strictObject({
-    ids: z.array(z.guid()).max(200),
-    places: z.array(z.guid()).max(200).default([]),
-  })
-  .refine((q) => q.ids.length + q.places.length > 0, { message: "ids or places" })
 
 export const lineageQuery = z.object({
   direction: z.enum(["up", "down", "both"]).default("both"),
