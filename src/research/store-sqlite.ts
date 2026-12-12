@@ -703,6 +703,24 @@ export class ResearchStore {
       .map((r) => JSON.parse(r.data) as ExperimentResult)
   }
 
+  /** Candidates only. A matching revision can still need its first
+   * judgement if it ran on an endpoint that then had no scorer. */
+  rescoreCandidates(measurement: string) {
+    return this.conn()
+      .all<{
+        id: string
+        commit_sha: string
+        metrics_json: string
+      }>(
+        `SELECT id, commit_sha, metrics_json FROM runs
+        WHERE (measurement IS NOT ? OR json_extract(data, '$.unscored') = 1)
+          AND (outcome = 'succeeded' OR
+               instr(coalesce(json_extract(data, '$.logTail'), ''), 'what it waited on') = 0)`,
+        [measurement]
+      )
+      .map((r) => ({ id: r.id, commit: r.commit_sha, metrics: safeParseMetrics(r.metrics_json) }))
+  }
+
   /** Board rows include unlinked evidence. Joining through hypotheses would
    * discard results that still belong in the best-per-measurement ranking. */
   boardResults() {

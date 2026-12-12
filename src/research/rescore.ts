@@ -13,7 +13,6 @@ import { timeLimits } from "./limits"
 import { sideClient, signIn } from "./platform"
 import { COMPUTE, ensureSite } from "./site"
 import { scored, scoringLink, type StageJob } from "./stages"
-import type { ExperimentResult, RunState } from "./state"
 import { runDirFor, slug } from "./supervisor"
 
 /** An experiment as its record says: what a rescoring needs of it. */
@@ -85,8 +84,7 @@ export async function rescore(cfgPath: string, deps: RescoreDeps = {}): Promise<
   const cfg = loadConfig(cfgPath)
   const run = runDirFor(cfg)
   try {
-    const state = run.read<RunState>("state.json")
-    if (!state) throw new Error("no run here yet: there's nothing to score again")
+    if (!run.store.hasState()) throw new Error("no run here yet: there's nothing to score again")
     // the measurement as the remote's base branch has it: what a site can fetch
     const repo = run.path("repo")
     ensureClone(cfg.remote, repo, cfg.baseBranch)
@@ -97,17 +95,13 @@ export async function rescore(cfgPath: string, deps: RescoreDeps = {}): Promise<
     const onyx = await (deps.sideClient ?? sideClient)(slug(cfg.name), "rescore")
     const limits = timeLimits(run, cfg)
 
-    const before = Object.values(state.results) as ExperimentResult[]
+    const before = run.store.rescoreCandidates(measurement)
     // what each experiment was scored by again, in earlier rescorings of this run
     const rescored = run.read<Record<string, string[]>>("rescored.json") ?? {}
-    const sent: { was: ExperimentResult; id: string }[] = []
+    const sent: { was: (typeof before)[number]; id: string }[] = []
     const jobs: StageJob[] = []
     for (const was of before) {
-      // one that ended with its run has no record worth judging
-      if (was.outcome !== "succeeded" && was.logTail.includes("what it waited on")) {
-        console.log(`${was.id.slice(-8)}  skipped: its run didn't succeed`)
-        continue
-      }
+      if (rescored[was.id]?.includes(measurement)) continue
       const item = (await onyx.getEntity(was.id)) as {
         name: string
         props: Record<string, unknown>
@@ -116,9 +110,7 @@ export async function rescore(cfgPath: string, deps: RescoreDeps = {}): Promise<
         { id: was.id, name: item.name, props: item.props ?? {} },
         { id: onyx.newId(), scorer, measurement, branch: cfg.baseBranch },
         cfg,
-        limits,
-        // by the measurement its worker had, when it was scored then, and by any rescoring since
-        [...(was.unscored ? [] : [was.measurement ?? ""]), ...(rescored[was.id] ?? [])]
+        limits
       )
       if (typeof job === "string") console.log(`${was.id.slice(-8)}  skipped: ${job}`)
       else {
@@ -138,19 +130,30 @@ export async function rescore(cfgPath: string, deps: RescoreDeps = {}): Promise<
     const pending = new Map(sent.map(({ was, id }) => [id, was]))
     while (pending.size) {
       const { jobs: statuses } = await onyx.jobsStatus([...pending.keys()])
-      if (statuses.length !== pending.size)
+      if (
+        statuses.length !== pending.size ||
+        new Set(statuses.map((j) => j.id)).size !== pending.size ||
+        statuses.some((j) => !pending.has(j.id))
+      )
         throw new Error("Some scoring jobs are missing or no longer visible")
+      // Checkpoint successes together before printing. Keep the existing
+      // format readable when a run is reopened by a previous agent.
+      const accepted = statuses.filter((j) => j.status === "ended" && j.outcome === "succeeded")
+      if (accepted.length)
+        run.update<Record<string, string[]>>("rescored.json", (of) => {
+          const next = of ?? {}
+          for (const j of accepted) {
+            const id = pending.get(j.id)!.id
+            next[id] = [...new Set([...(next[id] ?? []), measurement])]
+          }
+          return next
+        })
       for (const job of statuses) {
         if (job.status !== "ended") continue
         const { id, metrics } = job
         const was = pending.get(id)!
         pending.delete(id)
         if (job.outcome !== "succeeded") failed++
-        else
-          run.update<Record<string, string[]>>("rescored.json", (of) => ({
-            ...(of ?? {}),
-            [was.id]: [...new Set([...((of ?? {})[was.id] ?? []), measurement])],
-          }))
         console.log(
           `${was.id.slice(-8)} -> ${id.slice(-8)}  @${was.commit.slice(0, 10)}  ${numbers(was.metrics)}  ->  ${
             job.outcome === "succeeded"
