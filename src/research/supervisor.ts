@@ -81,7 +81,14 @@ import {
   siteSlotsNow,
   siteWatch,
 } from "./site"
-import { completedTrials, activeFamily, advanceFamily, finishFamily, getFamily } from "./family"
+import {
+  completedTrials,
+  activeFamily,
+  advanceFamily,
+  familyRoom,
+  finishFamily,
+  getFamily,
+} from "./family"
 import { relatedText } from "./tools"
 
 export const slug = (s: string) =>
@@ -1345,8 +1352,9 @@ export class Supervisor {
     const ready = new Map<string, ReturnType<typeof getFamily>[]>()
     for (const { family: f } of waiting.values()) {
       const type = f.spec.endpoint.type
-      if (f.page && !f.submitted) used.set(type, (used.get(type) ?? 0) + f.page.length)
-      if (f.page || f.complete) continue
+      if (f.page && !f.submitted)
+        used.set(type, (used.get(type) ?? 0) + f.page.length - (f.acknowledged ?? 0))
+      if (!familyRoom(f, this.state.results)) continue
       const control = this.run.read<string>(`families/${f.id}/control`)
       if (control === "pause" || control === "cancel") continue
       const group = ready.get(type) ?? []
@@ -1362,7 +1370,10 @@ export class Supervisor {
       )
       for (let i = 0; i < group.length && free > 0; i++) {
         const f = group[(start + i) % group.length]!
-        const quota = Math.min(f.total - f.cursor, Math.ceil(free / (group.length - i)))
+        const quota = Math.min(
+          familyRoom(f, this.state.results),
+          Math.ceil(free / (group.length - i))
+        )
         waiting.get(f.task)!.room = quota
         free -= quota
         // If fewer slots than families were available, start with the first
@@ -1403,7 +1414,11 @@ export class Supervisor {
             this.log(`family ${family} still pending: ${e.message}`)
             return null
           })
-          if (next?.submitted && !before.submitted) this.experimentsAdded()
+          if (
+            next?.submitted &&
+            (!before.submitted || next.page!.length > (before.page?.length ?? 0))
+          )
+            this.experimentsAdded()
           if (!next?.complete) {
             if (
               next &&

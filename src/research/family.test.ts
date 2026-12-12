@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test"
+import { test, expect, spyOn } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -107,9 +107,49 @@ for (const total of [32, 128, 513])
         },
       }
       const results: Record<string, ExperimentResult> = {}
-      await expect(advanceFamily(run, client, id, results)).rejects.toThrow("lost ack")
+      await expect(advanceFamily(run, client, id, results, 2)).rejects.toThrow("lost ack")
       run.close()
       run = new RunDir(dir)
+      const initial = (await advanceFamily(run, client, id, results, 0)).page!
+      expect(initial).toHaveLength(2)
+      // The slow first trial must not prevent another seed from using the
+      // second slot. Lose the refill acknowledgement after remote commit.
+      const fast = initial[1]!
+      results[fast.id] = {
+        id: fast.id,
+        outcome: "succeeded",
+        metrics: { s: fast.index },
+      } as unknown as ExperimentResult
+      run.upsertResult(results[fast.id]!)
+      expect(JSON.parse(familyCommand(run, id, "inspect", task))).toMatchObject({
+        completed: 1,
+        outstanding: [initial[0]!.id],
+      })
+      const printed = spyOn(console, "log").mockImplementation(() => {})
+      try {
+        familyCommand(run, id, "export", task)
+        expect(printed.mock.calls.map(([line]) => JSON.parse(String(line)).result.id)).toEqual([
+          fast.id,
+        ])
+      } finally {
+        printed.mockRestore()
+      }
+      familyCommand(run, id, "pause", task)
+      expect((await advanceFamily(run, client, id, results, 1)).page).toHaveLength(2)
+      familyCommand(run, id, "resume", task)
+      drop = true
+      await expect(advanceFamily(run, client, id, results, 1)).rejects.toThrow("lost ack")
+      const refillIds = [...seen.keys()]
+      expect(refillIds.length).toBe(8) // two original triples and one new run/scorer pair
+      run.close()
+      run = new RunDir(dir)
+      const recovered = await advanceFamily(run, client, id, results, 0)
+      expect(recovered.page?.map((t) => t.index)).toEqual([0, 1, 2])
+      expect(seen.size).toBe(9)
+      expect([...seen.keys()].slice(0, 8)).toEqual(refillIds)
+      expect(run.read<string[]>(`workers/${task}/pending.json`)).toEqual(
+        recovered.page!.map((t) => t.id)
+      )
       for (let sweep = 0; sweep < 10; sweep++) {
         const f = await advanceFamily(run, client, id, results)
         if (f.complete) break

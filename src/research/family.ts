@@ -42,6 +42,8 @@ interface Family {
   start: number
   page?: Trial[]
   submitted?: boolean
+  /** Prefix already acknowledged before a crash or lost refill reply. */
+  acknowledged?: number
   complete?: boolean
   cancelled?: boolean
 }
@@ -133,7 +135,9 @@ export function familyCommand(
 ) {
   const f = getFamily(run, id)
   if (task && task !== f.task) throw new Error("This family belongs to another worker")
-  if (action === "inspect")
+  if (action === "inspect") {
+    const page = f.page?.map((t) => t.id) ?? []
+    const recorded = run.store.filterExistingRunIds(page)
     return JSON.stringify({
       id,
       task: f.task,
@@ -141,16 +145,19 @@ export function familyCommand(
       endpoint: f.spec.endpoint.type,
       measurement: f.spec.props.measurement,
       total: f.total,
-      completed: f.cursor,
-      outstanding: f.page?.map((t) => t.id) ?? [],
+      completed: f.cursor + recorded.size,
+      outstanding: page.filter((t) => !recorded.has(t)),
       state: f.cancelled
         ? "cancelled"
         : f.complete
           ? "complete"
           : (run.read(control(id)) ?? "running"),
     })
+  }
   if (action === "export") {
-    for (let i = f.start; i < f.start + f.cursor; i++) {
+    const recorded = run.store.filterExistingRunIds(f.page?.map((t) => t.id) ?? [])
+    for (let i = f.start; i < f.start + f.cursor + (f.page?.length ?? 0); i++) {
+      if (i >= f.start + f.cursor && !recorded.has(f.page![i - f.start - f.cursor]!.id)) continue
       const trial = run.read<Trial>(row(id, i))!
       console.log(
         JSON.stringify({
@@ -212,6 +219,16 @@ function trialSpec(f: Family, t: Trial): ExperimentSpec {
   }
 }
 type Sender = Pick<OnyxClient, "submitJobs" | "cancelJobs">
+/** Keep the independent scoring pair in the same request. The cursor can
+ * advance only over whole pages, so a straggler never grows the journal
+ * beyond the 500-job request size. */
+export function familyRoom(f: Family, results: Record<string, ExperimentResult>) {
+  if (f.complete || (f.page && !f.submitted)) return 0
+  const used = f.page?.length ?? 0
+  if (f.page && f.page.every((t) => results[t.id])) return 0
+  return Math.min(250 - used, f.total - f.cursor - used)
+}
+
 /** The page and all run, scoring and gate scoring IDs reach SQLite before the
  * first POST. A retry after lost acknowledgements replays those exact IDs. */
 export async function advanceFamily(
@@ -225,19 +242,23 @@ export async function advanceFamily(
   const worker = `workers/${f.task}/`
   const intent = run.read<string>(control(id))
   if (f.complete) return f
-  if (!f.page && intent !== "cancel") {
-    if (intent === "pause" || room <= 0) return f
-    const n = Math.min(250, room, f.total - f.cursor)
-    f.page = Array.from({ length: n }, (_, i) => ({
-      index: f.start + f.cursor + i,
+  const n = intent === "pause" || intent === "cancel" ? 0 : Math.min(room, familyRoom(f, results))
+  if (n > 0) {
+    const offset = f.page?.length ?? 0
+    const additions = Array.from({ length: n }, (_, i) => ({
+      index: f.start + f.cursor + offset + i,
       id: uuidv7(),
       score: uuidv7(),
       sim: uuidv7(),
     }))
+    f.page = [...(f.page ?? []), ...additions]
+    f.acknowledged = offset
+    f.submitted = false
     run.write(key(id), f)
   }
+  if (!f.page && intent !== "cancel") return f
   if (f.page && !f.submitted) {
-    const trials = f.page.map((t) => {
+    const trials = f.page.slice(f.acknowledged ?? 0).map((t) => {
       const spec = trialSpec(f, t)
       return { t, spec, jobs: experimentJobs(spec) }
     })
@@ -285,6 +306,7 @@ export async function advanceFamily(
         ...(prev ?? []),
         ...trials.map(({ t }) => t.id),
       ])
+      delete f.acknowledged
       f.submitted = true
       run.write(key(id), f)
     })
