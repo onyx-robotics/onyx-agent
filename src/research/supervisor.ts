@@ -69,6 +69,7 @@ import {
   type TrackRecord,
   type TurnNote,
   type WorkerState,
+  type WorkerAdmission,
 } from "./state"
 import { selfCommand, shellQuote } from "./self"
 import {
@@ -389,6 +390,7 @@ export class Supervisor {
   private siteId: string | null = null
   /** worker slots are held back, every endpoint having a backlog: said once when it starts and ends */
   private holding = false
+  private admission?: WorkerAdmission
 
   constructor(
     private readonly cfg: LoadedConfig,
@@ -686,13 +688,37 @@ export class Supervisor {
     const active = [...this.running.values()].reduce((n, count) => n + count, 0)
     const capacity = Math.min(this.cfg.workers, 10_000)
     let free = Math.max(0, Math.min(capacity - active, 10_000 - this.journal.size))
-    if (this.past() && !this.queueClosed) free = 0
-    else if (this.heldBack()) {
+    const closing = this.past() && !this.queueClosed
+    const backlog = closing ? null : this.backlog()
+    if (closing) free = 0
+    else if (backlog) {
       // Later turns have queue priority. They must drain even at endpoint saturation.
       free = Math.min(
         free,
         Object.values(this.state.workers).filter((w) => w.phase === "queued" && w.submitted).length
       )
+    }
+    const reason = closing
+      ? "closing the queue"
+      : this.journal.size >= 10_000
+        ? "waiting for report acknowledgements"
+        : backlog
+    // One small persistent record on transitions only. The board cannot infer
+    // these limits from worker phases, especially while results are in flight.
+    if (
+      !this.admission ||
+      this.admission.reason !== reason ||
+      this.admission.requested !== this.cfg.workers
+    ) {
+      const next: WorkerAdmission = {
+        campaign: this.state.campaign,
+        requested: this.cfg.workers,
+        capacity,
+        reason,
+        since: Date.now(),
+      }
+      this.run.write("worker-admission.json", next)
+      this.admission = next
     }
     return [
       {
@@ -742,7 +768,7 @@ export class Supervisor {
    * Whether worker slots are held back now (every endpoint has a backlog), said when it starts and
    * when it ends: a run whose workers sit idle behind a line of experiments isn't stalled.
    */
-  private heldBack(): boolean {
+  private backlog(): string | null {
     const inFlight: Record<string, number> = {}
     for (const e of this.inFlightExperiments())
       inFlight[e.endpoint] = (inFlight[e.endpoint] ?? 0) + 1
@@ -755,7 +781,7 @@ export class Supervisor {
           : `workers' slots take turns again (${why})`
       )
     }
-    return holding
+    return holding ? why : null
   }
 
   private done() {
@@ -1177,6 +1203,7 @@ export class Supervisor {
       },
     })
     w.phase = "waiting"
+    w.waitingSince = Date.now()
     this.saveWorker(w)
     this.resultsReady.signal()
     this.experimentsAdded()
@@ -1195,6 +1222,7 @@ export class Supervisor {
       w.turnJob = this.onyx.newId()
       w.submitted = false
       w.phase = "queued"
+      w.queuedSince = Date.now()
       this.saveWorker(w)
     }
     const turn = (w.turns ?? 1) + 1
@@ -1408,6 +1436,7 @@ export class Supervisor {
             : ""
         }${next}`
         w.phase = "queued"
+        w.queuedSince = Date.now()
         w.pending = []
         if (family) for (const id of completedTrials(this.run, family)) w.experiments.push(id)
         for (const id of pending) w.experiments.push(id)

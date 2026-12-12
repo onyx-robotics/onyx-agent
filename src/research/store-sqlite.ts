@@ -703,6 +703,35 @@ export class ResearchStore {
       .map((r) => JSON.parse(r.data) as ExperimentResult)
   }
 
+  /** Board rows include unlinked evidence. Joining through hypotheses would
+   * discard results that still belong in the best-per-measurement ranking. */
+  boardResults() {
+    const rows = this.conn().all<{
+      id: string
+      commit_sha: string
+      outcome: string | null
+      kind: string
+      measurement: string | null
+      metrics_json: string
+    }>("SELECT id, commit_sha, outcome, kind, measurement, metrics_json FROM runs")
+    return Object.fromEntries(
+      rows.map(
+        ({ id, commit_sha, outcome, kind, measurement, metrics_json }) =>
+          [
+            id,
+            {
+              id,
+              commit: commit_sha,
+              outcome,
+              kind,
+              measurement,
+              metrics: safeParseMetrics(metrics_json),
+            },
+          ] as const
+      )
+    )
+  }
+
   countRuns(): number {
     const row = this.conn().get<{ n: number }>("SELECT COUNT(*) as n FROM runs")
     return Number(row?.n ?? 0)

@@ -1,4 +1,4 @@
-import { familyRecipe, openFamily, familyCommand } from "./family"
+import { familyRecipe, openFamily, familyCommand, activeFamily, getFamily } from "./family"
 /**
  * The commands agents use (`onyx research <command>`), run from their shells inside a run. Each
  * writes to the platform with the run's key, naming the agent that asked as the author
@@ -26,7 +26,7 @@ import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
 import { experimentJobs, gateScoring, scored, scoringOf } from "./stages"
-import { runFromEnv, type Board, type ExperimentResult, type RunDir } from "./state"
+import { runFromEnv, type Board, type WorkerAdmission, type RunDir } from "./state"
 
 export type { Board } from "./state"
 
@@ -144,20 +144,56 @@ export async function relatedText(onyx: OnyxClient, input: Parameters<OnyxClient
 /** The board as the var-op reads it: slots, tracks, hypotheses with their results, best commits. */
 export function boardText(run: RunDir, cfg: LoadedConfig): string {
   const b = board(run)
-  const s = run.state()
+  const meta = run.store.readMetaFields()
+  if (!meta) throw new Error("No research run")
+  const s = {
+    workers: Object.fromEntries(run.listWorkers().map((w) => [w.task, w] as const)),
+    results: run.store.boardResults(),
+  }
   const lines: string[] = []
-  const left = Math.max(0, Math.round((s.deadline - Date.now()) / 60_000))
+  const now = Date.now()
+  const left = Math.max(0, Math.round((Number(meta.deadline) - now) / 60_000))
+  const last = run.read<WorkerAdmission>("worker-admission.json")
+  const admission =
+    last && last.campaign === meta.campaign && last.requested === cfg.workers ? last : null
+  const capacity = admission?.capacity ?? cfg.workers
   // only a turn running holds a slot: a worker waiting on its experiments holds none
   const workers = Object.values(s.workers)
   const inSlots = workers.filter((w) => w.phase === "running" || w.phase === "starting").length
   const backInLine = workers.filter((w) => w.phase === "queued").length
   const waiting = workers.filter((w) => w.phase === "waiting").length
   const queuedNew = b.hypotheses.filter((h) => !s.workers[h.task]).length
-  const free = Math.max(0, cfg.workers - inSlots - backInLine - queuedNew)
+  const free =
+    admission?.reason || now >= Number(meta.deadline)
+      ? 0
+      : Math.max(0, capacity - inSlots - backInLine - queuedNew)
   lines.push(`Time limit per experiment (a hard cutoff): ${limitsText(timeLimits(run, cfg))}.`)
   lines.push(
-    `${left} minutes of proposing left. ${cfg.workers} worker slots: ${inSlots} running a turn now, ${backInLine} workers back in line for one, ${queuedNew} new hypotheses queued; ${waiting} workers waiting on experiments hold no slot.${free ? ` ${free} slots will sit idle: queue at least ${free} more hypotheses.` : ""}`
+    `${left} minutes of proposing left. ${cfg.workers} worker slots requested, ${capacity} effective. ${inSlots} running or starting, ${backInLine} resuming, ${queuedNew} new hypotheses queued. ${waiting} waiting for experiments hold no slot.${free ? ` ${free} slots will sit idle. Queue at least ${free} more hypotheses.` : ""}`
   )
+  if (admission?.reason)
+    lines.push(
+      `New turns held back as of ${new Date(admission.since).toISOString()} due to ${admission.reason}.`
+    )
+  let oldest = now
+  for (const w of workers) {
+    if (w.phase === "queued") oldest = Math.min(oldest, w.queuedSince ?? now)
+    if (w.phase !== "waiting") continue
+    oldest = Math.min(oldest, w.waitingSince ?? now)
+    const id = activeFamily(run, w.task)
+    if (id) {
+      const f = getFamily(run, id)
+      const finished = f.cursor + (f.page?.filter((t) => s.results[t.id]).length ?? 0)
+      const action = run.read<string>(`families/${id}/control`)
+      lines.push(
+        `Family ${id} has ${finished} of ${f.total} results${action ? ` (${action} requested)` : ""}.`
+      )
+    }
+  }
+  if (oldest < now)
+    lines.push(
+      `Oldest observed wait for results or a resumed turn is ${Math.floor((now - oldest) / 1000)} s.`
+    )
   const taskState = (task: string) => {
     const w = s.workers[task]
     return w
@@ -203,9 +239,13 @@ export function boardText(run: RunDir, cfg: LoadedConfig): string {
   const ok = Object.values(s.results).filter(
     (r) => r.outcome === "succeeded" && (r.kind ?? "measure") !== "diagnose"
   )
-  const byMeasurement = new Map<string, ExperimentResult[]>()
-  for (const r of ok)
-    byMeasurement.set(r.measurement ?? "-", [...(byMeasurement.get(r.measurement ?? "-") ?? []), r])
+  const byMeasurement = new Map<string, typeof ok>()
+  for (const r of ok) {
+    const key = r.measurement ?? "-"
+    const group = byMeasurement.get(key)
+    if (group) group.push(r)
+    else byMeasurement.set(key, [r])
+  }
   if (!byMeasurement.size) byMeasurement.set("-", [])
   for (const [measured, rs] of byMeasurement) {
     if (several) lines.push(`Measured by ${measured}:`)

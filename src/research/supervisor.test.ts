@@ -8,6 +8,7 @@ import { OnyxApiError, OnyxClient, uuidv7, type BatchJobStatus } from "../sdk"
 
 import { researchConfig, type LoadedConfig } from "./config"
 import { git } from "./git"
+import { boardText } from "./tools"
 import { familyRecipe, openFamily } from "./family"
 import type { StageJob } from "./stages"
 import { RunDir, type RunState, type WorkerState } from "./state"
@@ -145,6 +146,50 @@ function runWithExperimentsOut(cancel?: () => never, more: Record<string, unknow
   } as unknown as OnyxClient
   return { sup: new Supervisor(cfg, run, { onyx }), cancelled }
 }
+
+test("the board distinguishes held capacity from spare slots and preserves results across measurements", () => {
+  const { sup } = runWithExperimentsOut()
+  const run = sup["run"],
+    cfg = sup["cfg"]
+  try {
+    cfg.workers = 128
+    sup["state"].deadline = Date.now() + 60000
+    sup["siteSlots"] = 1
+    sup["save"]()
+    run.write("board.json", { tracks: [], hypotheses: [] })
+    run.write("workers/w1/pending.json", ["a", "b"])
+    for (const [id, measurement, score, kind] of [
+      ["a1", "first", 1, "measure"],
+      ["b2", "second", 2, "measure"],
+      ["ab", "first", 91, "diagnose"],
+    ] as const)
+      run.upsertResult({
+        id,
+        task: "w1",
+        endpoint: "t.bench",
+        commit: id,
+        status: "ended",
+        outcome: "succeeded",
+        measurement,
+        metrics: { "t.score": score },
+        logTail: "not a metric",
+        kind,
+        endedAt: 1,
+      })
+    expect(sup["units"]()[0]!.free).toBe(0)
+    const blocked = boardText(run, cfg)
+    expect(blocked).toContain("t.bench 2 in flight for 1 at once")
+    expect(blocked).not.toContain("slots will sit idle")
+    expect(blocked).toContain("experiment a1")
+    expect(blocked).toContain("experiment b2")
+    expect(blocked).not.toContain("experiment ab")
+    run.write("workers/w1/pending.json", [])
+    expect(sup["units"]()[0]!.free).toBe(128)
+    expect(boardText(run, cfg)).toContain("128 slots will sit idle")
+  } finally {
+    run.close()
+  }
+})
 
 test("a run that ends cancels the experiments it still has out; the deadline alone doesn't", async () => {
   const { sup, cancelled } = runWithExperimentsOut()
