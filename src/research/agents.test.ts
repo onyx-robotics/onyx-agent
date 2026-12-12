@@ -11,13 +11,12 @@ function fakeClaude(body: string) {
   const bin = join(dir, "claude")
   writeFileSync(bin, `#!/bin/sh\n${body}\n`)
   chmodSync(bin, 0o755)
-  process.env.PATH = `${dir}:${process.env.PATH}`
   return {
     agent: "claude",
     prompt: "hi",
     model: "sonnet",
     cwd: dir,
-    env: {},
+    env: { PATH: `${dir}:${process.env.PATH}` },
     log: join(dir, "agent.log"),
     tools: NO_TOOLS,
   }
