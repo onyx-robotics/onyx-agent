@@ -26,7 +26,7 @@ import {
   type JobFiles,
   type RunnerAssignment,
 } from "../generated/contracts/contracts"
-import { OnyxApiError, type OnyxClient } from "../sdk"
+import { OnyxApiError, type OnyxClient, recordFiles } from "../sdk"
 
 import { type AgentResult, readOnlyTools, runAgent, workerTools } from "./agents"
 import {
@@ -1807,7 +1807,7 @@ export class Supervisor {
       l ??= await list(jobId)
       const dir = join(filesDir, sub)
       const at = local(l)
-      const got = at ? copyFiles(at, dir) : await this.download(jobId, l.files, dir)
+      const got = at && existsSync(at) ? copyFiles(at, dir) : await this.download(jobId, l, dir)
       return got.map((f) => (sub ? `${sub}/${f}` : f))
     }
     seen.delete(id)
@@ -1986,8 +1986,8 @@ export class Supervisor {
   }
 
   /** A site's experiment's files, downloaded into dir (downloadFiles): what it got, by path. */
-  private download(id: string, list: SiteFile[], dir: string): Promise<string[]> {
-    return downloadFiles(list, dir, (path, why) =>
+  private download(id: string, list: JobFiles, dir: string): Promise<string[]> {
+    return downloadFiles(recordFiles(this.onyx, id, list), dir, (path, why) =>
       this.log(`experiment ${short(id)}: couldn't download ${path}: ${why}`)
     )
   }
@@ -2378,13 +2378,13 @@ export interface SiteFile {
  * such; so is every file of a site that serves none.
  */
 export async function downloadFiles(
-  list: SiteFile[],
+  list: SiteFile[] | AsyncIterable<SiteFile>,
   dir: string,
   failed: (path: string, why: string) => void
 ): Promise<string[]> {
   const got: string[] = []
   let total = 0
-  for (const f of list) {
+  for await (const f of list) {
     const path = normalize(f.path)
     if (path.startsWith("..") || path.startsWith("/")) continue
     const size = f.sizeBytes ?? 0
