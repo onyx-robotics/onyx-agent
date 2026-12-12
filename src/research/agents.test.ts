@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { watch } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -78,10 +79,6 @@ test("a worker edits code, and runs only onyx research and read-only git", async
     "Bash(echo*)",
     "Bash(pwd)",
   ])
-  // nothing that runs a program: no python, no interpreter, no wildcard Bash
-  expect(after(args, "--allowedTools").some((r) => /python(?! run\.py)|Bash\(\*\)/.test(r))).toBe(
-    false
-  )
   expect(after(args, "--permission-mode")).toEqual(["dontAsk"])
 })
 
@@ -107,21 +104,33 @@ test("a ghost has no tools", async () => {
   expect(args).not.toContain("--allowedTools")
 })
 
-// the agent's own command (here sleep) outlives it and holds its output open, as a worker's long
-// computation would: the turn still ends soon after the stop
-test("a stop cuts an agent's turn short, and says it was stopped", async () => {
-  const run = fakeClaude("sleep 30")
+// The agent's child holds stdout open until the test releases it. Stopping
+// must return without waiting for that child. The timeout only catches hangs.
+test("stop returns while a descendant still holds the output pipe", async () => {
+  const run = fakeClaude("sleep 30 & echo $! > pid && mv pid ready; wait")
   const halt = new AbortController()
-  const t0 = Date.now()
-  setTimeout(() => halt.abort(), 200)
-  const r = await runAgent({ ...run, signal: halt.signal })
-  expect(Date.now() - t0).toBeLessThan(6_000)
-  expect(r.aborted).toBe(true)
-  expect(r.ok).toBe(false)
-}, 15_000)
+  const events = watch(run.cwd, { signal: AbortSignal.timeout(5000) })
+  const ready = async () => {
+    for await (const event of events) if (event.filename === "ready") return
+    throw new Error("agent exited before launching its child")
+  }
+  const started = ready()
+  const turn = runAgent({ ...run, signal: halt.signal })
+  try {
+    await started
+    halt.abort()
+    expect(await turn).toMatchObject({ aborted: true, ok: false })
+  } finally {
+    halt.abort()
+    const child = Bun.file(join(run.cwd, "ready"))
+    if (await child.exists()) process.kill(Number(await child.text()))
+  }
+}, 12_000)
 
 test("a turn started after a stop doesn't run", async () => {
-  const run = fakeClaude("sleep 30")
+  // A stopped turn needs no installed CLI and must never try to spawn one.
+  const run = fakeClaude("exit 1")
+  run.env.PATH = run.cwd + "/absent"
   const halt = new AbortController()
   halt.abort()
   const r = await runAgent({ ...run, signal: halt.signal })

@@ -43,7 +43,6 @@ import {
   cachedClient,
   cachedRunnerClient,
   client,
-  invalidateClientCache,
   RENEW_EVERY_MS,
   renewRunKey,
   signIn,
@@ -335,20 +334,16 @@ export async function setup(cfgPath: string) {
 
 export class Supervisor {
   private state: RunState
-  private cachedOnyx: OnyxClient | null = null
-  private cachedRunnerOnyx: OnyxClient | null = null
   /** the SDK with the run's current key (pooled per run, invalidated on renewal) */
   private get onyx(): OnyxClient {
-    if (this.opts.onyx) return this.opts.onyx
-    return (this.cachedOnyx ??= cachedClient(this.run.dir, slug(this.cfg.name)))
+    return this.opts.onyx ?? cachedClient(this.run.dir, slug(this.cfg.name))
   }
   /**
    * the SDK with the run's runner key, which claims the run's jobs and reports their ends: kept
    * where the run's agents can't read it, and the only key of the run's that can
    */
   private get runnerOnyx(): OnyxClient {
-    if (this.opts.onyx) return this.opts.onyx
-    return (this.cachedRunnerOnyx ??= cachedRunnerClient(this.run.dir, slug(this.cfg.name)))
+    return this.opts.onyx ?? cachedRunnerClient(this.run.dir, slug(this.cfg.name))
   }
   private readonly repo: string
   private readonly worktrees: WorktreePool
@@ -410,12 +405,6 @@ export class Supervisor {
       Math.max(2, this.cfg.workers),
       { activePaths: activeWorktrees }
     )
-  }
-
-  private invalidateClients() {
-    this.cachedOnyx = null
-    this.cachedRunnerOnyx = null
-    invalidateClientCache(this.run.dir)
   }
 
   /** Point-update run-level metadata + held journal in SQLite without rewriting all workers/runs. */
@@ -560,9 +549,9 @@ export class Supervisor {
     while (!this.done()) {
       if (Date.now() >= next) {
         next = Date.now() + RENEW_EVERY_MS
-        await renewRunKey(this.run.dir, slug(this.cfg.name))
-          .then(() => this.invalidateClients())
-          .catch((e: Error) => this.log(`renewing the run key: ${e.message}`))
+        await renewRunKey(this.run.dir, slug(this.cfg.name)).catch((e: Error) =>
+          this.log(`renewing the run key: ${e.message}`)
+        )
       }
       await sleep(5000)
     }
@@ -601,7 +590,6 @@ export class Supervisor {
       writeShim(this.run)
       // a fresh run key (the same run's agent and runner as before a restart), then renewed hourly
       await renewRunKey(this.run.dir, slug(this.cfg.name))
-      this.invalidateClients()
       // the config may have changed since setup: a new metric, another endpoint
       await declareVocabulary(this.onyx, this.cfg, (m) => this.log(m))
       await this.startSite()

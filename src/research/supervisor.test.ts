@@ -287,7 +287,7 @@ test("files in the org's storage are downloaded, and one whose bytes aren't what
   }
 })
 
-test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v1/jobs/status call instead of 400+ calls", async () => {
+test("a sweep batches 100 experiments, their scores and a gate into one status request", async () => {
   const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-batch-poll-")), "run"))
   const cfg = {
     ...researchConfig.parse({
@@ -492,50 +492,6 @@ test("batch siteLoop gracefully falls back to per-job polling when an older serv
   await sup.pollSiteOnce()
   expect(batchCalls).toBe(1)
   expect(getJobCalls).toBe(2)
-})
-
-test("Supervisor caches OnyxClient across accesses and invalidates on key renewal", () => {
-  const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-client-cache-")), "run"))
-  try {
-    run.write("run-key.json", {
-      url: "https://app.example",
-      token: "k-initial",
-      expiresAt: Date.now() + 60_000,
-      agentId: "a",
-    })
-    run.write("state.json", {
-      campaign: "c",
-      supervisor: "s",
-      base: { agent: "b", session: "x" },
-      varop: { agent: "v", session: null, lastWake: 0, wakes: 0 },
-      startedAt: 1,
-      deadline: 9999,
-      workers: {},
-      results: {},
-      unseen: [],
-    } satisfies RunState)
-    const cfg = {
-      ...researchConfig.parse({
-        name: "cache-test",
-        goal: "g",
-        remote: "/nowhere",
-        editable: ["src"],
-        metrics: [{ key: "t.score", better: "higher" }],
-        endpoints: [{ type: "t.bench", label: "l", guide: "g.md", driver: "true" }],
-      }),
-      root: run.dir,
-      path: join(run.dir, "research.json"),
-    } satisfies LoadedConfig
-    const sup = new Supervisor(cfg, run)
-    const first = sup["onyx"]
-    const second = sup["onyx"]
-    expect(first).toBe(second)
-    sup["invalidateClients"]()
-    const third = sup["onyx"]
-    expect(third).not.toBe(first)
-  } finally {
-    run.close()
-  }
 })
 
 test("hierarchical planner guards portfolio wakes with planningTracks.size===0, keeps v.idle=false while per-track planning is active, and restores trackSeen/trackNotes on non-ok wakes", async () => {
