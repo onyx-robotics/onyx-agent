@@ -137,7 +137,14 @@ export const researchConfig = z.object({
     .default({}),
   workers: z.number().int().positive().default(2),
   /** stop proposing after this long; what's running is let finish */
-  minutes: z.number().min(1).max(10_080).default(30),
+  minutes: z
+    .number()
+    .min(1)
+    .refine(
+      (minutes) => Number.isFinite(new Date(Date.now() + minutes * 60000).getTime()),
+      "deadline out of range"
+    )
+    .default(30),
 })
 export type ResearchConfig = z.infer<typeof researchConfig>
 

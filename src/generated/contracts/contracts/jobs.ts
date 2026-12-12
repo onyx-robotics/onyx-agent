@@ -244,6 +244,25 @@ export type RunnerCamera = z.infer<typeof runnerCamera>
  * about its unit, or a batch of a job's log (`kind: "log"`, lines of one level and one source,
  * plain: the card draws both). No unit: the site's own
  */
+export const progressWindow = z
+  .record(
+    z.string().max(100),
+    z
+      .object({
+        first: z.number().optional(),
+        min: z.number(),
+        max: z.number(),
+        last: z.number(),
+        count: z.number().int().positive(),
+      })
+      .refine(
+        (v) =>
+          v.min <= v.last &&
+          v.last <= v.max &&
+          (v.first === undefined || (v.min <= v.first && v.first <= v.max))
+      )
+  )
+  .refine((v) => JSON.stringify(v).length <= 20000)
 export const runnerFeedEntry = z.object({
   seq: z.number().int().min(1),
   at: isoDate,
@@ -256,6 +275,7 @@ export const runnerFeedEntry = z.object({
    *  (a site from before): a step is the site's, a log the driver's */
   source: z.enum(["site", "driver", "job"]).optional(),
   text: z.string().max(20_000),
+  progress: progressWindow.optional(),
 })
 
 /** A sync's feed: numbered in the site's stream, each entry checked on its own */

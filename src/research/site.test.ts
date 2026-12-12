@@ -10,12 +10,13 @@ const env = { ...process.env }
 let dir: string
 
 /** A stand-in site runner: down until `up`, which records how it was asked; then `slots` slots. */
-function fakeSite(slots: number, upExit = 0, server = "http://localhost:3000") {
+function fakeSite(slots: number, upExit = 0, server = "http://localhost:3000", capacity?: number) {
   const status = JSON.stringify({
     sync: { state: "ok", server },
     units: Array.from({ length: slots }, (_, i) => ({
       id: `slot-${i + 1}`,
       unit_type: COMPUTE,
+      capacity,
       state: "free",
     })),
   })
@@ -151,4 +152,9 @@ test("a job's files on this machine: the folder its site says, in this machine's
   expect(siteFolder("files/j/1")).toBe(join(dir, "state", "files", "j", "1"))
   // a site from before said the machine's own folder: used as it is
   expect(siteFolder("/srv/onyx/files/j/1")).toBe("/srv/onyx/files/j/1")
+})
+
+test("a single pooled site advertises every slot to the planner", async () => {
+  fakeSite(1, 0, me.url, 128)
+  expect((await ensureSite(me, () => {})).slots).toBe(128)
 })

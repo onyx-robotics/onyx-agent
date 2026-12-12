@@ -1,10 +1,11 @@
+import { familyRecipe, openFamily, familyCommand } from "./family"
 /**
  * The commands agents use (`onyx research <command>`), run from their shells inside a run. Each
  * writes to the platform with the run's key, naming the agent that asked as the author
  * (`ONYX_AGENT`), and to the run's directory what the supervisor needs to see.
  */
-import { appendFileSync, existsSync, readFileSync } from "node:fs"
-import { basename, join, relative } from "node:path"
+import { appendFileSync, existsSync, realpathSync, readFileSync } from "node:fs"
+import { basename, isAbsolute, join, relative, sep } from "node:path"
 import { parseArgs } from "node:util"
 
 import { FILE_MAX_BYTES } from "../generated/contracts/contracts"
@@ -509,8 +510,22 @@ const COMMANDS: Record<
     },
   },
 
+  family: {
+    help: "family <id> inspect|export|pause|resume|cancel|retry [trial index]",
+    async run([id, action, index], openEnv) {
+      if (!id || !action) throw new Usage("Specify the family ID and action")
+      return familyCommand(
+        openEnv().run,
+        id,
+        action,
+        process.env.ONYX_TASK,
+        index === undefined ? undefined : Number(index)
+      )
+    },
+  },
+
   experiment: {
-    help: `experiment --endpoint <type> --kind ${EXPERIMENT_KINDS.join("|")} -m "<what it tests>" [--packet <repo path>] (worker)`,
+    help: `experiment --endpoint <type> --kind ${EXPERIMENT_KINDS.join("|")} -m "<what it tests>" [--packet <repo path>] [--family <recipe.json>] (worker)`,
     async run(args, openEnv) {
       const { values: o } = parseArgs({
         args,
@@ -518,6 +533,7 @@ const COMMANDS: Record<
           endpoint: { type: "string" },
           m: { type: "string", short: "m" },
           packet: { type: "string" },
+          family: { type: "string" },
           kind: { type: "string" },
         },
       })
@@ -535,6 +551,20 @@ const COMMANDS: Record<
       if (!o.m) throw new Usage('-m "<what this experiment tests>"')
       const w = e.run.getWorker(task)
       if (!w) throw new Error(`no worker for task ${task}`)
+      const localFile = (path: string) => {
+        const root = realpathSync(w.worktree)
+        const target = join(root, path)
+        if (isAbsolute(path) || !existsSync(target))
+          throw new Usage(`Missing worktree file ${path}`)
+        const actual = realpathSync(target)
+        if (!actual.startsWith(root + sep))
+          throw new Usage(`Expected a file inside the worktree: ${path}`)
+        return actual
+      }
+      const recipe = o.family
+        ? familyRecipe.parse(JSON.parse(readFileSync(localFile(o.family), "utf8")))
+        : null
+      for (const v of recipe?.variants ?? []) if (v.packet) localFile(v.packet)
       const rawSpaceId = w.spaceId ?? (e.run.store.readMetaFields()?.spaceId as string | undefined)
       const casSpaceId = rawSpaceId && UUID.test(rawSpaceId) ? rawSpaceId : undefined
       const casJobId = UUID.test(task) ? task : undefined
@@ -652,6 +682,10 @@ const COMMANDS: Record<
         ],
         createdBy: e.agent,
         newId: () => e.onyx.newId(),
+      }
+      if (recipe) {
+        const f = openFamily(e.run, task, spec, recipe, e.cfg.endpoints)
+        return `Family ${f.id} accepted with ${f.total} trials. End your turn to release the slot. Inspect with onyx research family ${f.id} inspect.`
       }
       const jobs = experimentJobs(spec)
       const sent = await e.onyx.submitJobs(jobs)

@@ -80,6 +80,7 @@ import {
   siteSlotsNow,
   siteWatch,
 } from "./site"
+import { completedTrials, activeFamily, advanceFamily, finishFamily, getFamily } from "./family"
 import { relatedText } from "./tools"
 
 export const slug = (s: string) =>
@@ -357,6 +358,13 @@ export class Supervisor {
   private readonly running = new Map<string, number>()
   private readonly workReady = new Wake()
   private readonly resultsReady = new Wake()
+  private readonly statusDue = new Wake()
+  private lastActivity = 0
+
+  private experimentsAdded() {
+    this.lastActivity = performance.now()
+    this.statusDue.signal()
+  }
   private varopBusy = false
   /** tracks currently running an independent per-track planning wake */
   private readonly planningTracks = new Set<string>()
@@ -507,7 +515,8 @@ export class Supervisor {
       return
     }
     if (this.run.isWorkerFinished(task)) return this.endTask(task, "succeeded")
-    if (this.pendingOf(task).length) return this.waitOnExperiments(task)
+    if (this.pendingOf(task).length || activeFamily(this.run, task))
+      return this.waitOnExperiments(task)
     this.log(`worker ${short(task)} resumes in ${h.unit}`)
     if (w.session)
       return this.workerTurn(
@@ -1169,6 +1178,8 @@ export class Supervisor {
     })
     w.phase = "waiting"
     this.saveWorker(w)
+    this.resultsReady.signal()
+    this.experimentsAdded()
     this.log(
       `worker ${short(task)} waits on its experiment; its turn ${job ? short(job) : ""} ended, freeing its slot`
     )
@@ -1235,7 +1246,8 @@ export class Supervisor {
   private async afterTurn(task: string, error: string | null, slot: string) {
     const w = this.state.workers[task]!
     if (this.run.isWorkerFinished(task)) return this.endTask(task, "succeeded")
-    if (this.pendingOf(task).length) return this.waitOnExperiments(task)
+    if (this.pendingOf(task).length || activeFamily(this.run, task))
+      return this.waitOnExperiments(task)
     // a worker whose command was refused can take it for its whole shell refused, and stop: say
     // which was refused, and that the rest works (in one run, 3 of 25 hypotheses ended so)
     const refused = (w.denied ?? []).map((c) => `\`${c.replace(/\s+/g, " ").slice(0, 200)}\``)
@@ -1300,9 +1312,41 @@ export class Supervisor {
           continue
         }
         if (w.phase !== "waiting") continue
+        const family = activeFamily(this.run, w.task)
+        if (family) {
+          const before = getFamily(this.run, family)
+          const ep = before.spec.endpoint
+          const room =
+            EXPERIMENT_BACKLOG * effectiveCapacity(ep, this.siteSlots) -
+            this.inFlightExperiments().filter((x) => x.endpoint === ep.type).length
+          const next = await advanceFamily(
+            this.run,
+            this.onyx,
+            family,
+            this.state.results,
+            room
+          ).catch((e: Error) => {
+            this.log(`family ${family} still pending: ${e.message}`)
+            return null
+          })
+          if (next?.submitted && !before.submitted) this.experimentsAdded()
+          if (!next?.complete) {
+            if (
+              next &&
+              !next.page &&
+              room > 0 &&
+              this.run.read(`families/${family}/control`) !== "pause"
+            )
+              this.resultsReady.signal()
+            continue
+          }
+        }
         const pending = this.pendingOf(w.task)
         if (!pending.every((id) => this.state.results[id])) continue
-        const digest = pending.map((id) => this.describe(this.state.results[id]!)).join("\n\n")
+        const digest = [
+          ...(family ? [this.familyDigest(family, completedTrials(this.run, family))] : []),
+          ...pending.map((id) => this.describe(this.state.results[id]!)),
+        ].join("\n\n")
         // the graph as it is now: what others (and earlier runs) have learned since this worker began
         const related = await relatedText(this.onyx, {
           q: `${w.title ?? ""}\n${digest.slice(0, 1500)}`,
@@ -1319,11 +1363,13 @@ export class Supervisor {
         }${next}`
         w.phase = "queued"
         w.pending = []
+        if (family) for (const id of completedTrials(this.run, family)) w.experiments.push(id)
         for (const id of pending) w.experiments.push(id)
         w.turnJob = this.onyx.newId()
         w.submitted = false
         this.run.store.immediate(() => {
           this.saveWorker(w)
+          if (family) finishFamily(this.run, w.task)
           this.run.write(`workers/${w.task}/pending.json`, [])
         })
         await this.queueTurn(w).catch((e: Error) =>
@@ -1332,6 +1378,63 @@ export class Supervisor {
       }
       await this.resultsReady.wait(2000)
     }
+  }
+
+  private familyDigest(id: string, pending: Iterable<string>) {
+    const f = getFamily(this.run, id)
+    const lines = [
+      `Family ${id}. ${f.cursor} of ${f.total} trials ended${f.cancelled ? " (cancelled)" : ""}. Full evidence: onyx research family ${id} export`,
+    ]
+    const groups = new Map<
+      string,
+      {
+        n: number
+        min: number
+        max: number
+        mean: number
+        m2: number
+        minId: string
+        maxId: string
+      }
+    >()
+    let failed = 0
+    for (const job of pending) {
+      const result = this.state.results[job]!
+      if (result.outcome !== "succeeded") {
+        failed++
+        continue
+      }
+      for (const [metric, x] of Object.entries(result.metrics)) {
+        const key = JSON.stringify([result.endpoint, result.measurement, metric])
+        const g = groups.get(key) ?? {
+          n: 0,
+          min: x,
+          max: x,
+          mean: 0,
+          m2: 0,
+          minId: job,
+          maxId: job,
+        }
+        if (x < g.min) {
+          g.min = x
+          g.minId = job
+        }
+        if (x > g.max) {
+          g.max = x
+          g.maxId = job
+        }
+        const d = x - g.mean
+        g.mean += d / ++g.n
+        g.m2 += d * (x - g.mean)
+        groups.set(key, g)
+      }
+    }
+    lines.push(`${failed} unsuccessful. Scores grouped by endpoint, measurement and metric.`)
+    for (const [k, g] of groups)
+      lines.push(
+        `${k} n=${g.n} mean=${g.mean} sd=${g.n > 1 ? Math.sqrt(g.m2 / (g.n - 1)) : "unknown"} min=${g.min} (${g.minId}) max=${g.max} (${g.maxId})`
+      )
+    return lines.join("\n")
   }
 
   private describe(r: ExperimentResult): string {
@@ -1381,7 +1484,11 @@ export class Supervisor {
     const seen = new Map<string, number>() // ended, but its record not yet complete: looks so far
     while (!this.done()) {
       await this.pollSiteOnce(seen)
-      await sleep(SITE_POLL_MS)
+      // Short bursts benefit from a fast check. Idle and long-running work
+      // retain the original low-frequency reconciliation cost.
+      await this.statusDue.wait(
+        this.lastActivity && performance.now() - this.lastActivity < 5000 ? 250 : SITE_POLL_MS
+      )
     }
   }
 
@@ -1499,6 +1606,12 @@ export class Supervisor {
       hint !== undefined
         ? hint.scoringId
         : (this.run.read<Record<string, string>>(`workers/${task}/scorings.json`)?.[id] ?? null)
+    // The file authorizer reads projected references. Wait for all required
+    // records before listing any, including the scoring's own evidence.
+    for (const key of [id, ranOk ? scoringId : null, hint?.gateHint?.run, hint?.simScoringId]) {
+      const s = key && batchMap?.get(key)
+      if (s && !s.folded && (s.refs.length || s.manifestLocator)) return
+    }
     const unscored = scoringId === null
     const scoring =
       scoringId && ranOk
@@ -1506,16 +1619,17 @@ export class Supervisor {
         : null
     if (scoringId && ranOk && !scoring?.ended) return
     // the end can be visible a moment before the fold records its results: look again a few times
-    const looks = (seen.get(id) ?? 0) + 1
-    seen.set(id, looks)
+    const observed = Date.now()
+    const first = seen.get(id) ?? observed
+    seen.set(id, first)
     // what the scoring reported is the experiment's metrics: a success without any waits for them
     // (a scoring that failed judged nothing, whatever it reported before it did)
     const metrics: Record<string, number> =
       scoring?.outcome === "succeeded" ? { ...scoring.metrics } : {}
     if (scoring?.outcome === "succeeded" && !Object.keys(metrics).length) {
-      const since = (seen.get(`${id}:score`) ?? 0) + 1
+      const since = seen.get(`${id}:score`) ?? observed
       seen.set(`${id}:score`, since)
-      if (since < SITE_METRIC_LOOKS) return
+      if (observed - since < (SITE_METRIC_LOOKS - 1) * SITE_POLL_MS) return
     }
     seen.delete(`${id}:score`)
 
@@ -1547,15 +1661,15 @@ export class Supervisor {
         // that has ended too, so it hears of the experiment once, with everything
         const wait = Math.max(SIM_SCORING_WAIT_MS, 2000 * (scored?.limitS ?? 0))
         if (!scored?.ended) {
-          if (looks * SITE_POLL_MS < wait) return
+          if (observed - first < wait) return
           note = `its scoring there (job ${simScoring}) hadn't ended ${Math.round(wait / 60_000)} min after the experiment did, so its metrics aren't here`
         } else if (scored.outcome !== "succeeded")
           note = `its scoring there failed (${scored.why}): its log is gate/score/${SITE_LOG}`
         else if (!Object.keys(scored.metrics).length) {
           // its metrics are recorded a moment after its end is visible
-          const since = (seen.get(`${id}:sim`) ?? 0) + 1
+          const since = seen.get(`${id}:sim`) ?? observed
           seen.set(`${id}:sim`, since)
-          if (since < SITE_METRIC_LOOKS) return
+          if (observed - since < (SITE_METRIC_LOOKS - 1) * SITE_POLL_MS) return
           note = `its scoring there reported no metrics: its log is gate/score/${SITE_LOG}`
         }
       }
@@ -1649,6 +1763,7 @@ export class Supervisor {
     }
     this.state.results[id] = result
     this.saveResult(result)
+    this.lastActivity = performance.now()
     this.resultsReady.signal()
     this.run.appendEvent(
       "experiment_ended",
