@@ -4,10 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { OnyxApiError, OnyxClient, type BatchJobStatus } from "../sdk"
+import { OnyxApiError, OnyxClient, uuidv7, type BatchJobStatus } from "../sdk"
 
 import { researchConfig, type LoadedConfig } from "./config"
 import { git } from "./git"
+import { familyRecipe, openFamily } from "./family"
+import type { StageJob } from "./stages"
 import { RunDir, type RunState, type WorkerState } from "./state"
 import {
   backpressure,
@@ -955,4 +957,68 @@ test("only acknowledged ends leave the journal, including after restart", async 
   await resumed["resume"]()
   expect(resumed["outbox"].map((r) => r.id)).toEqual(["b", "c"])
   sup["run"].close()
+})
+
+test("128 waiting families share endpoint capacity even across a lost acknowledgement", async () => {
+  const assignments = new Map<string, Set<string>>()
+  const calls: string[] = []
+  const { sup } = runWithExperimentsOut(undefined, {
+    submitJobs: async (batch: StageJob[]) => {
+      for (const item of batch) {
+        const family = String(item.props.family)
+        calls.push(item.id)
+        if (!assignments.has(family)) assignments.set(family, new Set())
+        assignments.get(family)!.add(item.id)
+      }
+      if (calls.length === batch.length) throw new Error("reply lost after commit")
+      return { jobs: batch.map(({ id }) => ({ id, duplicate: false })) }
+    },
+  })
+  const run = sup["run"],
+    state = sup["state"]
+  try {
+    state.deadline = Date.now() + 60000
+    const template = state.workers.w1!
+    const ep = { ...sup["cfg"].endpoints[0]!, site: true, capacity: 64 }
+    const families = []
+    for (let i = 0; i < 128; i++) {
+      const task = "w" + (i + 1)
+      state.workers[task] = { ...template, task }
+      run.write(`workers/${task}/pending.json`, [])
+      const family = openFamily(
+        run,
+        task,
+        {
+          id: uuidv7(),
+          endpoint: ep,
+          name: "shared",
+          remote: "r",
+          branch: "main",
+          commit: "trial",
+          scorer: "approved",
+          props: { measurement: "m" },
+          timeLimits: {},
+          newId: uuidv7,
+        },
+        familyRecipe.parse({ version: 1, seeds: [1, 2, 3, 4, 5, 6, 7, 8] }),
+        [ep]
+      )
+      families.push(family.id)
+    }
+    // Stop at each reconciliation boundary. The first reservation is still
+    // outstanding even while its acknowledgement is being recovered.
+    sup["resultsReady"].wait = async () => {
+      sup["stopping"] = true
+    }
+    for (let sweep = 0; sweep < 2; sweep++) {
+      sup["stopping"] = false
+      await sup["waitingLoop"]()
+      expect(assignments.size).toBe(128)
+      expect(families.every((id) => assignments.get(id)?.size === 1)).toBe(true)
+      expect(calls.length).toBe(128 + sweep)
+    }
+    expect(calls[128]).toBe(calls[0])
+  } finally {
+    run.close()
+  }
 })

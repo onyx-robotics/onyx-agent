@@ -1298,13 +1298,62 @@ export class Supervisor {
     this.log(`worker ${short(task)} ${outcome} after ${w.experiments.length} experiments`)
   }
 
+  private readonly nextFamily = new Map<string, string>()
+
+  /** Reserve each endpoint's open slots once per sweep. An unacknowledged
+   * page can already be running remotely and still consumes its reservation. */
+  private planFamilies(workers: WorkerState[]) {
+    const waiting = new Map<string, { family: ReturnType<typeof getFamily>; room: number }>()
+    for (const w of workers) {
+      if (w.phase !== "waiting") continue
+      const id = activeFamily(this.run, w.task)
+      if (id) waiting.set(w.task, { family: getFamily(this.run, id), room: 0 })
+    }
+    if (!waiting.size) return waiting
+    const used = new Map<string, number>()
+    for (const { endpoint } of this.inFlightExperiments())
+      used.set(endpoint, (used.get(endpoint) ?? 0) + 1)
+
+    const ready = new Map<string, ReturnType<typeof getFamily>[]>()
+    for (const { family: f } of waiting.values()) {
+      const type = f.spec.endpoint.type
+      if (f.page && !f.submitted) used.set(type, (used.get(type) ?? 0) + f.page.length)
+      if (f.page || f.complete) continue
+      const control = this.run.read<string>(`families/${f.id}/control`)
+      if (control === "pause" || control === "cancel") continue
+      const group = ready.get(type) ?? []
+      group.push(f)
+      ready.set(type, group)
+    }
+    for (const [type, group] of ready) {
+      const ep = group[0]!.spec.endpoint
+      let free = EXPERIMENT_BACKLOG * effectiveCapacity(ep, this.siteSlots) - (used.get(type) ?? 0)
+      const start = Math.max(
+        0,
+        group.findIndex((f) => f.id === this.nextFamily.get(type))
+      )
+      for (let i = 0; i < group.length && free > 0; i++) {
+        const f = group[(start + i) % group.length]!
+        const quota = Math.min(f.total - f.cursor, Math.ceil(free / (group.length - i)))
+        waiting.get(f.task)!.room = quota
+        free -= quota
+        // If fewer slots than families were available, start with the first
+        // family that missed out when a completion frees a slot.
+        if (!free) this.nextFamily.set(type, group[(start + i + 1) % group.length]!.id)
+      }
+    }
+    return waiting
+  }
+
   /**
    * Workers waiting on experiments: once all of theirs have ended, the next turn (with their
    * results) goes in the queue (queueTurn). One that couldn't be sent is sent again.
    */
   private async waitingLoop() {
     while (!this.done()) {
-      for (const w of Object.values(this.state.workers)) {
+      const workers = Object.values(this.state.workers)
+      const planned = this.planFamilies(workers)
+      for (const w of workers) {
         if (w.phase === "queued" && !w.submitted) {
           await this.queueTurn(w).catch((e: Error) =>
             this.log(`worker ${short(w.task)}: queueing its next turn: ${e.message}`)
@@ -1312,13 +1361,10 @@ export class Supervisor {
           continue
         }
         if (w.phase !== "waiting") continue
-        const family = activeFamily(this.run, w.task)
-        if (family) {
-          const before = getFamily(this.run, family)
-          const ep = before.spec.endpoint
-          const room =
-            EXPERIMENT_BACKLOG * effectiveCapacity(ep, this.siteSlots) -
-            this.inFlightExperiments().filter((x) => x.endpoint === ep.type).length
+        const plan = planned.get(w.task)
+        const family = plan?.family.id
+        if (plan && family) {
+          const { family: before, room } = plan
           const next = await advanceFamily(
             this.run,
             this.onyx,
@@ -1334,7 +1380,7 @@ export class Supervisor {
             if (
               next &&
               !next.page &&
-              room > 0 &&
+              (room > 0 || before.page) &&
               this.run.read(`families/${family}/control`) !== "pause"
             )
               this.resultsReady.signal()
