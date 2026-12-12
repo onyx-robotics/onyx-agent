@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test"
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { watch } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -107,23 +106,26 @@ test("a ghost has no tools", async () => {
 // The agent's child holds stdout open until the test releases it. Stopping
 // must return without waiting for that child. The timeout only catches hangs.
 test("stop returns while a descendant still holds the output pipe", async () => {
-  const run = fakeClaude("sleep 30 & echo $! > pid && mv pid ready; wait")
   const halt = new AbortController()
-  const events = watch(run.cwd, { signal: AbortSignal.timeout(5000) })
-  const ready = async () => {
-    for await (const event of events) if (event.filename === "ready") return
-    throw new Error("agent exited before launching its child")
-  }
-  const started = ready()
-  const turn = runAgent({ ...run, signal: halt.signal })
+  const held = Promise.withResolvers<Response>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      halt.abort()
+      return held.promise
+    },
+  })
   try {
-    await started
-    halt.abort()
-    expect(await turn).toMatchObject({ aborted: true, ok: false })
+    // The shell is the agent. Its child signals readiness by connecting
+    // and keeps the inherited pipe open until we answer.
+    const run = fakeClaude(`"${process.execPath}" -e 'await fetch("${server.url}")' & wait`)
+    const result = await runAgent({ ...run, signal: halt.signal, timeoutMs: 5000 })
+    expect(result).toMatchObject({ aborted: true, ok: false })
+    expect(server.pendingRequests).toBe(1)
   } finally {
-    halt.abort()
-    const child = Bun.file(join(run.cwd, "ready"))
-    if (await child.exists()) process.kill(Number(await child.text()))
+    held.resolve(new Response("done"))
+    await server.stop()
   }
 }, 12_000)
 
