@@ -22,12 +22,13 @@ import { dirname, join, normalize, relative } from "node:path"
 
 import {
   JOB_PRIORITY_MAX,
+  type BatchJobStatus,
   type JobFiles,
   type RunnerAssignment,
 } from "../generated/contracts/contracts"
-import type { OnyxClient } from "../sdk"
+import { OnyxApiError, type OnyxClient } from "../sdk"
 
-import { readOnlyTools, runAgent, workerTools } from "./agents"
+import { type AgentResult, readOnlyTools, runAgent, workerTools } from "./agents"
 import {
   loadConfig,
   type LoadedConfig,
@@ -35,25 +36,38 @@ import {
   type ResearchConfig,
   vocabularyOf,
 } from "./config"
-import { addWorktree, ensureClone, resolveCommit } from "./git"
+import { ensureCloneAsync, resolveCommitAsync, resolveRemoteBaseAsync, WorktreePool } from "./git"
 import { limitsText, setTimeLimit, timeLimits } from "./limits"
 import {
   agentItem,
+  cachedClient,
+  cachedRunnerClient,
   client,
+  invalidateClientCache,
   RENEW_EVERY_MS,
   renewRunKey,
-  runnerClient,
   signIn,
   upsert,
 } from "./platform"
+import {
+  allocateTrackBudgets,
+  buildCampaignFrontierDigest,
+  buildTrackFrontierDigest,
+  isTrackEligible,
+  summarizeTracksForAllocation,
+  type TrackBudgetAllocation,
+} from "./planner"
 import { preflight } from "./preflight"
 import { basePrompt, gateText, varopPrompt, workerPrompt } from "./prompts"
 import {
   baseSession,
+  type Board,
   type ExperimentResult,
   type HeldJob,
   RunDir,
   type RunState,
+  type TrackRecord,
+  type TurnNote,
   type WorkerState,
 } from "./state"
 import { selfCommand, shellQuote } from "./self"
@@ -66,7 +80,7 @@ import {
   siteSlotsNow,
   siteWatch,
 } from "./site"
-import { boardText, relatedText, type Board } from "./tools"
+import { relatedText } from "./tools"
 
 export const slug = (s: string) =>
   s
@@ -75,6 +89,14 @@ export const slug = (s: string) =>
     .replace(/^-|-$/g, "")
 const short = (id: string) => id.slice(-8)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+function extractSpaceId(entity: unknown): string | undefined {
+  if (!entity || typeof entity !== "object") return undefined
+  const e = entity as { spaceId?: unknown; space?: { id?: unknown } }
+  if (typeof e.spaceId === "string" && e.spaceId) return e.spaceId
+  if (typeof e.space?.id === "string" && e.space.id) return e.space.id
+  return undefined
+}
 
 /**
  * After the deadline, what's running gets this long to finish. Turns have no time limit of their
@@ -149,8 +171,13 @@ export function backpressure(
   return { holding: lines.every((l) => l.full), why: lines.map((l) => l.say).join(", ") }
 }
 
+/** Pure path to a run's directory (never opens SQLite or creates files). */
+export function runDirPathFor(cfg: Pick<LoadedConfig, "root" | "name">): string {
+  return join(cfg.root, ".onyx-research", slug(cfg.name))
+}
+
 export function runDirFor(cfg: LoadedConfig) {
-  return new RunDir(join(cfg.root, ".onyx-research", slug(cfg.name)))
+  return new RunDir(runDirPathFor(cfg))
 }
 
 function agentEnv(
@@ -218,93 +245,113 @@ async function declareVocabulary(onyx: OnyxClient, cfg: ResearchConfig, log: (m:
 export async function declare(cfgPath: string) {
   const cfg = loadConfig(cfgPath)
   const run = runDirFor(cfg)
-  await renewRunKey(run.dir, slug(cfg.name))
-  if (!(await declareVocabulary(client(run.dir), cfg, console.log)).length)
-    console.log("the org has them all")
+  try {
+    await renewRunKey(run.dir, slug(cfg.name))
+    if (!(await declareVocabulary(client(run.dir), cfg, console.log)).length)
+      console.log("the org has them all")
+  } finally {
+    run.close()
+  }
 }
 
 export async function setup(cfgPath: string) {
   const cfg = loadConfig(cfgPath)
   preflight(cfg)
   const run = runDirFor(cfg)
-  // the run's key, for everything it does (docs/auth.md, "Run keys"): its jobs are its own
-  await renewRunKey(run.dir, slug(cfg.name))
-  const onyx = client(run.dir)
-  await declareVocabulary(onyx, cfg, console.log)
-  const repo = run.path("repo")
-  ensureClone(cfg.remote, repo, cfg.baseBranch)
-  writeShim(run)
+  try {
+    // the run's key, for everything it does (docs/auth.md, "Run keys"): its jobs are its own
+    await renewRunKey(run.dir, slug(cfg.name))
+    const onyx = client(run.dir)
+    await declareVocabulary(onyx, cfg, console.log)
+    const repo = run.path("repo")
+    await ensureCloneAsync(cfg.remote, repo, cfg.baseBranch)
+    writeShim(run)
 
-  const me = await onyx.me()
-  const campaign = await upsert(onyx, `run:${slug(cfg.name)}`, {
-    type: "campaign",
-    name: cfg.name,
-    summary: cfg.goal.slice(0, 4000),
-    status: "active",
-  })
-  const base = await upsert(
-    onyx,
-    `agent:${slug(cfg.name)}:base`,
-    agentItem(cfg.name, "base agent", "base", cfg, "base")
-  )
-  const varop = await upsert(
-    onyx,
-    `agent:${slug(cfg.name)}:varop`,
-    agentItem(cfg.name, "variational operator", "var_op", cfg, "varop")
-  )
-  const prior = run.read<RunState>("state.json")
-  const state: RunState = prior ?? {
-    campaign,
-    supervisor: me.actor?.id ?? "",
-    base: { agent: base, session: null },
-    varop: { agent: varop, session: null, lastWake: 0, wakes: 0 },
-    startedAt: 0,
-    deadline: 0,
-    workers: {},
-    results: {},
-    unseen: [],
+    const me = await onyx.me()
+    const campaign = await upsert(onyx, `run:${slug(cfg.name)}`, {
+      type: "campaign",
+      name: cfg.name,
+      summary: cfg.goal.slice(0, 4000),
+      status: "active",
+    })
+    const campaignSpaceId = extractSpaceId(await onyx.getEntity(campaign).catch(() => null))
+    const base = await upsert(
+      onyx,
+      `agent:${slug(cfg.name)}:base`,
+      agentItem(cfg.name, "base agent", "base", cfg, "base")
+    )
+    const varop = await upsert(
+      onyx,
+      `agent:${slug(cfg.name)}:varop`,
+      agentItem(cfg.name, "variational operator", "var_op", cfg, "varop")
+    )
+    const prior = run.read<RunState>("state.json")
+    const spaceId = campaignSpaceId ?? prior?.spaceId
+    const state: RunState = prior
+      ? { ...prior, ...(spaceId ? { spaceId } : {}) }
+      : {
+          campaign,
+          ...(spaceId ? { spaceId } : {}),
+          supervisor: me.actor?.id ?? "",
+          base: { agent: base, session: null },
+          varop: { agent: varop, session: null, lastWake: 0, wakes: 0 },
+          startedAt: 0,
+          deadline: 0,
+          workers: {},
+          results: {},
+          unseen: [],
+        }
+    run.write("state.json", state)
+    const link = plotLink(run)
+    if (link) console.log(`its plot: ${link}`)
+
+    console.log(
+      `base agent (${cfg.agent}, ${modelFor(cfg, "base") ?? "its default model"}) is studying ${cfg.root} ...`
+    )
+    const r = await runAgent({
+      agent: cfg.agent,
+      prompt: basePrompt(cfg, await gatesOf(onyx, cfg)),
+      model: modelFor(cfg, "base"),
+      cwd: repo,
+      env: agentEnv(run, cfg, base),
+      log: run.path("logs", "base.log"),
+      // it reads: the quick evaluation (once) and recording aspects are all it can run
+      tools: readOnlyTools(["onyx research aspect *"]),
+    })
+    if (!r.ok || !r.session) throw new Error(`the base agent failed: ${r.text.slice(0, 1000)}`)
+    state.base.session = r.session
+    state.base.cli = cfg.agent
+    run.write("state.json", state)
+    writeFileSync(run.path("base-summary.md"), r.text)
+    console.log(
+      `${r.text}\n\nbase session ${r.session}. Start the run: onyx research run ${cfgPath}`
+    )
+  } finally {
+    run.close()
   }
-  run.write("state.json", state)
-  const link = plotLink(run)
-  if (link) console.log(`its plot: ${link}`)
-
-  console.log(
-    `base agent (${cfg.agent}, ${modelFor(cfg, "base") ?? "its default model"}) is studying ${cfg.root} ...`
-  )
-  const r = await runAgent({
-    agent: cfg.agent,
-    prompt: basePrompt(cfg, await gatesOf(onyx, cfg)),
-    model: modelFor(cfg, "base"),
-    cwd: repo,
-    env: agentEnv(run, cfg, base),
-    log: run.path("logs", "base.log"),
-    // it reads: the quick evaluation (once) and recording aspects are all it can run
-    tools: readOnlyTools(["onyx research aspect *"]),
-  })
-  if (!r.ok || !r.session) throw new Error(`the base agent failed: ${r.text.slice(0, 1000)}`)
-  state.base.session = r.session
-  state.base.cli = cfg.agent
-  run.write("state.json", state)
-  writeFileSync(run.path("base-summary.md"), r.text)
-  console.log(`${r.text}\n\nbase session ${r.session}. Start the run: onyx research run ${cfgPath}`)
 }
 
 // ---------------------------------------------------------------- the run
 
 export class Supervisor {
   private state: RunState
-  /** the SDK with the run's current key (renewed in the run's directory) */
+  private cachedOnyx: OnyxClient | null = null
+  private cachedRunnerOnyx: OnyxClient | null = null
+  /** the SDK with the run's current key (pooled per run, invalidated on renewal) */
   private get onyx(): OnyxClient {
-    return this.opts.onyx ?? client(this.run.dir, slug(this.cfg.name))
+    if (this.opts.onyx) return this.opts.onyx
+    return (this.cachedOnyx ??= cachedClient(this.run.dir, slug(this.cfg.name)))
   }
   /**
    * the SDK with the run's runner key, which claims the run's jobs and reports their ends: kept
    * where the run's agents can't read it, and the only key of the run's that can
    */
   private get runnerOnyx(): OnyxClient {
-    return this.opts.onyx ?? runnerClient(this.run.dir, slug(this.cfg.name))
+    if (this.opts.onyx) return this.opts.onyx
+    return (this.cachedRunnerOnyx ??= cachedRunnerClient(this.run.dir, slug(this.cfg.name)))
   }
   private readonly repo: string
+  private readonly worktrees: WorktreePool
   private readonly journal = new Map<string, HeldJob>()
   private outbox: Record<string, unknown>[] = []
   private readonly running = new Map<string, number>()
@@ -315,6 +362,15 @@ export class Supervisor {
    */
   private readonly slots = new Map<string, string>()
   private varopBusy = false
+  /** tracks currently running an independent per-track planning wake */
+  private readonly planningTracks = new Set<string>()
+  private readonly trackLastWake = new Map<string, number>()
+  private trackAllocations: TrackBudgetAllocation[] = []
+  private lastBudgetAt = 0
+  /** flips to false if talking to an older server that returns 404 for POST /api/v1/jobs/status */
+  private batchStatusSupported = true
+  /** cached `time_limit_s` per in-flight scoring job so batch polling never hardcodes `limitS: 0` */
+  private readonly scoringLimits = new Map<string, number>()
   private stopping = false
   /** aborted on a stop: cuts every agent's turn short, so a stop doesn't wait on them */
   private readonly halt = new AbortController()
@@ -335,17 +391,58 @@ export class Supervisor {
     private readonly run: RunDir,
     /**
      * minutes: resumed with this many more to propose (`onyx research run --minutes`); onyx: the
-     * platform, in place of the run's keys' clients (tests)
+     * platform, in place of the run's keys' clients (tests); runAgent: override agent CLI (tests)
      */
-    private readonly opts: { minutes?: number; onyx?: OnyxClient } = {}
+    private readonly opts: {
+      minutes?: number
+      onyx?: OnyxClient
+      runAgent?: typeof runAgent
+    } = {}
   ) {
     this.state = run.state()
     this.repo = run.path("repo")
+    const activeWorktrees = Object.values(this.state.workers)
+      .filter((w) => w.phase !== "done" && w.worktree)
+      .map((w) => w.worktree)
+    this.worktrees = new WorktreePool(
+      this.repo,
+      this.run.path("worktrees"),
+      Math.max(2, this.cfg.workers),
+      { activePaths: activeWorktrees }
+    )
   }
 
+  private invalidateClients() {
+    this.cachedOnyx = null
+    this.cachedRunnerOnyx = null
+    invalidateClientCache(this.run.dir)
+  }
+
+  /** Point-update run-level metadata + held journal in SQLite without rewriting all workers/runs. */
   private save() {
     this.state.held = Object.fromEntries(this.journal)
-    this.run.write("state.json", this.state)
+    this.run.saveMeta({
+      campaign: this.state.campaign,
+      ...(this.state.spaceId ? { spaceId: this.state.spaceId } : {}),
+      supervisor: this.state.supervisor,
+      base: this.state.base,
+      varop: this.state.varop,
+      startedAt: this.state.startedAt,
+      deadline: this.state.deadline,
+      unseen: this.state.unseen,
+      turnNotes: this.state.turnNotes,
+      held: this.state.held,
+    })
+  }
+
+  /** Point-update one worker row in SQLite. */
+  private saveWorker(w: WorkerState) {
+    this.run.upsertWorker(w)
+  }
+
+  /** Point-update one experiment result row in SQLite. */
+  private saveResult(r: ExperimentResult) {
+    this.run.upsertResult(r)
   }
 
   /** A job taken: in the journal, its unit busy, on disk before anything runs. */
@@ -413,8 +510,7 @@ export class Supervisor {
       this.end(job, "cancelled", { reason: "a later turn of its worker replaced it" })
       return
     }
-    if (existsSync(join(this.run.workerDir(task), "finished.json")))
-      return this.endTask(task, "succeeded")
+    if (this.run.isWorkerFinished(task)) return this.endTask(task, "succeeded")
     this.slots.set(h.unit, task)
     if (this.pendingOf(task).length) return this.waitOnExperiments(task)
     this.log(`worker ${short(task)} resumes in ${h.unit}`)
@@ -464,9 +560,9 @@ export class Supervisor {
     while (!this.done()) {
       if (Date.now() >= next) {
         next = Date.now() + RENEW_EVERY_MS
-        await renewRunKey(this.run.dir, slug(this.cfg.name)).catch((e: Error) =>
-          this.log(`renewing the run key: ${e.message}`)
-        )
+        await renewRunKey(this.run.dir, slug(this.cfg.name))
+          .then(() => this.invalidateClients())
+          .catch((e: Error) => this.log(`renewing the run key: ${e.message}`))
       }
       await sleep(5000)
     }
@@ -496,30 +592,36 @@ export class Supervisor {
       this.save()
     } else if (this.past())
       this.log("its time is up: onyx research run <config> --minutes <n> gives it more")
-    for (const sig of ["SIGINT", "SIGTERM"] as const)
-      process.on(sig, () => {
-        this.stopping = true
-        this.halt.abort()
-      })
-    writeShim(this.run)
-    // a fresh run key (the same run's agent and runner as before a restart), then renewed hourly
-    await renewRunKey(this.run.dir, slug(this.cfg.name))
-    // the config may have changed since setup: a new metric, another endpoint
-    await declareVocabulary(this.onyx, this.cfg, (m) => this.log(m))
-    await this.startSite()
-    await this.resume()
-    this.log(
-      `run "${this.cfg.name}": ${this.cfg.workers} workers, proposing until ${new Date(this.state.deadline).toISOString().slice(11, 19)}`
-    )
-    await Promise.all([
-      this.runnerLoop(),
-      this.varopLoop(),
-      this.waitingLoop(),
-      this.siteLoop(),
-      this.siteWatchLoop(),
-      this.keyLoop(),
-    ])
-    this.log("stopped.")
+    const onStop = () => {
+      this.stopping = true
+      this.halt.abort()
+    }
+    for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, onStop)
+    try {
+      writeShim(this.run)
+      // a fresh run key (the same run's agent and runner as before a restart), then renewed hourly
+      await renewRunKey(this.run.dir, slug(this.cfg.name))
+      this.invalidateClients()
+      // the config may have changed since setup: a new metric, another endpoint
+      await declareVocabulary(this.onyx, this.cfg, (m) => this.log(m))
+      await this.startSite()
+      await this.resume()
+      this.log(
+        `run "${this.cfg.name}": ${this.cfg.workers} workers, proposing until ${new Date(this.state.deadline).toISOString().slice(11, 19)}`
+      )
+      await Promise.all([
+        this.runnerLoop(),
+        this.varopLoop(),
+        this.waitingLoop(),
+        this.siteLoop(),
+        this.siteWatchLoop(),
+        this.keyLoop(),
+      ])
+      this.log("stopped.")
+    } finally {
+      for (const sig of ["SIGINT", "SIGTERM"] as const) process.off(sig, onStop)
+      this.run.close()
+    }
   }
 
   /**
@@ -773,11 +875,14 @@ export class Supervisor {
             for (const w of queued) {
               w.turnJob = null
               w.submitted = false
+              this.saveWorker(w)
             }
             this.save()
           })
           .catch((e: Error) => this.log(`cancelling queued turns: ${e.message}`))
     }
+    // recycle/remove idle pooled worktrees so disk stays bounded
+    await this.worktrees.dispose().catch(() => undefined)
     // the last sync: what ended goes in, and it leaves, so its slots are archived (but one still
     // holding a turn cut short, which the restart takes back up). What it acknowledges leaves the
     // journal, as in any sync
@@ -795,6 +900,7 @@ export class Supervisor {
         for (const r of sent) if (r.state === "ended") this.release(String(r.id))
       })
       .catch((e: Error) => this.log(`the last sync: ${e.message}`))
+    this.run.close()
   }
 
   /** A stopped run's experiments still out: said, since they run on with nobody watching. */
@@ -878,14 +984,47 @@ export class Supervisor {
     this.started(a.id)
     const task = a.id
     const hypothesis = String(a.props.hypothesis)
-    const h = (await this.onyx.getEntity(hypothesis)) as { name?: string; summary?: string | null }
-    ensureClone(this.cfg.remote, this.repo, this.cfg.baseBranch)
+    const h = (await this.onyx.getEntity(hypothesis)) as {
+      name?: string
+      summary?: string | null
+      spaceId?: string
+      space?: { id?: string }
+    }
+    const spaceId = extractSpaceId(h) ?? this.state.spaceId
+    if (spaceId && !this.state.spaceId) {
+      this.state.spaceId = spaceId
+      this.save()
+    }
+    const requestedBase =
+      typeof a.props.base_commit === "string" && a.props.base_commit.trim()
+        ? a.props.base_commit.trim()
+        : undefined
+    await ensureCloneAsync(this.cfg.remote, this.repo, this.cfg.baseBranch, requestedBase)
+    const targetRef = requestedBase ?? this.cfg.baseBranch
     let baseCommit: string
     try {
-      baseCommit = resolveCommit(this.repo, String(a.props.base_commit ?? this.cfg.baseBranch))
-    } catch {
-      baseCommit = resolveCommit(this.repo, this.cfg.baseBranch)
+      baseCommit = await resolveCommitAsync(this.repo, targetRef)
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      const reason =
+        requestedBase && requestedBase !== this.cfg.baseBranch
+          ? `cannot resolve stacked base_commit "${requestedBase}" in repo (refusing to fall back to "${this.cfg.baseBranch}"): ${detail}`
+          : `cannot resolve base commit "${targetRef}" in repo: ${detail}`
+      this.run.appendEvent(
+        "worker_failed",
+        {
+          hypothesis,
+          requestedBase: targetRef,
+          baseBranch: this.cfg.baseBranch,
+          reason,
+        },
+        { task, entityId: hypothesis }
+      )
+      if (this.slots.get(a.unit) === task) this.slots.delete(a.unit)
+      this.end(task, "failed", { failure: "invalid", reason: reason.slice(0, 900) })
+      throw new Error(reason)
     }
+    const remoteBase = await resolveRemoteBaseAsync(this.repo, baseCommit, this.cfg.baseBranch)
     const agent = await upsert(
       this.onyx,
       `agent:${slug(this.cfg.name)}:worker:${task}`,
@@ -895,8 +1034,8 @@ export class Supervisor {
       .ingest({ edges: [{ rel: "performed_by", src: task, dst: agent }] })
       .catch(() => undefined)
     const branch = `research/${slug(this.cfg.name)}/${short(task)}`
-    const worktree = this.run.path("worktrees", short(task))
-    addWorktree(this.repo, worktree, branch, baseCommit)
+    const lease = await this.worktrees.acquire(baseCommit, branch)
+    const worktree = lease.path
     this.run.workerDir(task)
     await this.onyx.setStatus(hypothesis, "active").catch(() => undefined)
     const w: WorkerState = {
@@ -912,15 +1051,23 @@ export class Supervisor {
       worktree,
       branch,
       baseCommit,
+      ...(remoteBase.reachable ? { originBaseCommit: remoteBase.commit } : {}),
+      ...(remoteBase.ref ? { originBaseRef: remoteBase.ref } : {}),
+      ...(spaceId ? { spaceId } : {}),
       phase: "running",
       pending: [],
       experiments: [],
       nudges: 0,
     }
     this.state.workers[task] = w
-    this.save()
+    this.saveWorker(w)
     w.prompt = await this.firstPrompt(w, h.summary ?? a.summary ?? undefined)
-    this.save()
+    this.saveWorker(w)
+    this.run.appendEvent(
+      "worker_started",
+      { hypothesis, baseCommit, worktree, reusedWorktree: lease.reused },
+      { task, entityId: hypothesis }
+    )
     this.log(`worker ${short(task)} starts in ${a.unit}: ${h.name ?? a.name}`)
     await this.workerTurn(task, w.prompt, true, a.unit)
   }
@@ -938,7 +1085,7 @@ export class Supervisor {
     w.turns = (w.turns ?? 1) + 1
     const prompt = w.nextPrompt
     w.nextPrompt = undefined
-    this.save()
+    this.saveWorker(w)
     this.log(`worker ${short(task)} resumes in ${a.unit} (turn ${w.turns})`)
     await this.workerTurn(task, prompt, false, a.unit)
   }
@@ -952,8 +1099,8 @@ export class Supervisor {
     const w = this.state.workers[task]!
     w.phase = "running"
     this.slots.set(slot, task)
-    this.save()
-    const r = await runAgent({
+    this.saveWorker(w)
+    const r = await (this.opts.runAgent ?? runAgent)({
       agent: this.cfg.agent,
       prompt,
       model: modelFor(this.cfg, "worker"),
@@ -972,20 +1119,22 @@ export class Supervisor {
     w.denied = r.denied
     if (r.aborted) {
       // stopped, not ended: its job stays held, and a restart resumes the turn (resumeWorker)
-      this.save()
+      this.saveWorker(w)
       this.log(`worker ${short(task)} stopped mid-turn; a restart carries it on`)
       return
     }
     // what it said at the end of the turn goes to the var-op at its next wake, so a finding
     // mid-hypothesis reaches the run without waiting for the worker to finish (a finish is
     // reported as one, with the worker's state)
-    if (r.text.trim() && !existsSync(join(this.run.workerDir(task), "finished.json")))
-      (this.state.turnNotes ??= []).push({
+    if (r.text.trim() && !this.run.isWorkerFinished(task)) {
+      ;(this.state.turnNotes ??= []).push({
         task,
         turn: w.turns ?? 1,
         text: r.text.trim().slice(0, TURN_NOTE_MAX),
       })
-    this.save()
+      this.save()
+    }
+    this.saveWorker(w)
     await this.afterTurn(task, r.ok ? null : r.text, slot)
   }
 
@@ -1009,7 +1158,7 @@ export class Supervisor {
       },
     })
     w.phase = "waiting"
-    this.save()
+    this.saveWorker(w)
     this.log(
       `worker ${short(task)} waits on its experiment; its turn ${job ? short(job) : ""} ended, freeing its slot`
     )
@@ -1025,7 +1174,7 @@ export class Supervisor {
       w.turnJob = this.onyx.newId()
       w.submitted = false
       w.phase = "queued"
-      this.save()
+      this.saveWorker(w)
     }
     const turn = (w.turns ?? 1) + 1
     // a worker from before titles were kept: its hypothesis's, for its turns' names
@@ -1057,7 +1206,7 @@ export class Supervisor {
       },
     ])
     w.submitted = true
-    this.save()
+    this.saveWorker(w)
     this.log(`worker ${short(w.task)} is back in the queue for a slot (turn ${turn})`)
   }
 
@@ -1074,17 +1223,17 @@ export class Supervisor {
 
   private async afterTurn(task: string, error: string | null, slot: string) {
     const w = this.state.workers[task]!
-    if (existsSync(join(this.run.workerDir(task), "finished.json")))
-      return this.endTask(task, "succeeded")
+    if (this.run.isWorkerFinished(task)) return this.endTask(task, "succeeded")
     if (this.pendingOf(task).length) return this.waitOnExperiments(task)
     // a worker whose command was refused can take it for its whole shell refused, and stop: say
     // which was refused, and that the rest works (in one run, 3 of 25 hypotheses ended so)
     const refused = (w.denied ?? []).map((c) => `\`${c.replace(/\s+/g, " ").slice(0, 200)}\``)
     const refusedWords = refused.length
-      ? ` These commands were refused: ${refused.join("; ")}. A refused command is refused on its own: the rest of your shell still works, \`onyx research\` included, and \`onyx research experiment\` commits and pushes your worktree for you.`
+      ? ` These commands were refused: ${refused.join("; ")}. A refused command is refused on its own: the rest of your shell still works, \`onyx research\` included, and \`onyx research experiment\` commits and submits your worktree for you.`
       : ""
     if (w.nudges < 2 && w.session) {
       w.nudges++
+      this.saveWorker(w)
       return this.workerTurn(
         task,
         `You ended your turn without an experiment in flight and without finishing${error ? ` (${error.slice(0, 300)})` : ""}.${refusedWords} If you have something to test, submit it with \`onyx research experiment\`. If you're done, record your insights (\`onyx research insight\`) and \`onyx research finish --state <file>\`.`,
@@ -1112,7 +1261,17 @@ export class Supervisor {
     this.state.unseen.push(task)
     // the worker's end is its last turn's: the job it ends in
     this.endTurn(task, outcome, extra)
+    this.saveWorker(w)
     this.save()
+    this.run.appendEvent(
+      "worker_ended",
+      { outcome, experiments: w.experiments.length, reason: w.ended.reason ?? null },
+      { task, entityId: w.hypothesis }
+    )
+    // recycle or clean up the worker's git worktree now that it's done
+    if (w.worktree) {
+      void this.worktrees.release(w.worktree).catch(() => undefined)
+    }
     this.log(`worker ${short(task)} ${outcome} after ${w.experiments.length} experiments`)
   }
 
@@ -1152,7 +1311,7 @@ export class Supervisor {
         w.phase = "queued"
         w.turnJob = null
         w.submitted = false
-        this.save()
+        this.saveWorker(w)
         this.run.write(`workers/${w.task}/pending.json`, [])
         await this.queueTurn(w).catch((e: Error) =>
           this.log(`worker ${short(w.task)}: queueing its next turn: ${e.message}`)
@@ -1201,43 +1360,133 @@ export class Supervisor {
 
   /**
    * Experiments end on a site (this machine's own, or another's), so their results come from the
-   * platform: each pending one is looked up until it has ended and its record has its metrics.
+   * platform: all pending experiments (plus their scoring/gate jobs) are polled in ONE batch
+   * `POST /api/v1/jobs/status` call per sweep (chunks of 500), falling back cleanly to per-job
+   * polling if an older server answers 404.
    */
   private async siteLoop() {
     const seen = new Map<string, number>() // ended, but its record not yet complete: looks so far
     while (!this.done()) {
-      for (const w of Object.values(this.state.workers)) {
-        if (w.phase === "done") continue
-        for (const id of this.pendingOf(w.task)) {
-          if (this.state.results[id] || this.journal.has(id)) continue
-          await this.siteResult(id, w.task, seen).catch((e: Error) =>
-            this.log(`experiment ${short(id)}: ${e.message}`)
-          )
-        }
-      }
+      await this.pollSiteOnce(seen)
       await sleep(SITE_POLL_MS)
     }
   }
 
-  private async siteResult(id: string, task: string, seen: Map<string, number>) {
-    const job = (await this.onyx.getJob(id)) as {
-      attempt: number
-      state: string
-      outcome: string | null
-      failure: string | null
-      reason: string | null
+  /** One batch-polling sweep over all pending experiments across active workers. */
+  async pollSiteOnce(seen = new Map<string, number>()): Promise<void> {
+    interface PendingPollItem {
+      id: string
+      task: string
+      endpoint?: string
+      scoringId: string | null
+      simScoringId: string | null
+      gateHint: { run: string; on: string } | null
     }
+    const items: PendingPollItem[] = []
+    const batchIds: string[] = []
+    for (const w of Object.values(this.state.workers)) {
+      if (w.phase === "done") continue
+      const pending = this.pendingOf(w.task).filter(
+        (id) => !this.state.results[id] && !this.journal.has(id)
+      )
+      if (!pending.length) continue
+      const endpoints =
+        this.run.read<Record<string, string>>(`workers/${w.task}/endpoints.json`) ?? {}
+      const scorings =
+        this.run.read<Record<string, string>>(`workers/${w.task}/scorings.json`) ?? {}
+      const sims = this.run.read<Record<string, string>>(`workers/${w.task}/sims.json`) ?? {}
+      const gates =
+        this.run.read<Record<string, { run: string; on: string }>>(
+          `workers/${w.task}/gates.json`
+        ) ?? {}
+      for (const id of pending) {
+        const scoringId = scorings[id] ?? null
+        const simScoringId = sims[id] ?? null
+        const gateHint = gates[id] ?? null
+        items.push({ id, task: w.task, endpoint: endpoints[id], scoringId, simScoringId, gateHint })
+        batchIds.push(id)
+        if (scoringId) batchIds.push(scoringId)
+        if (simScoringId) batchIds.push(simScoringId)
+        if (gateHint?.run) batchIds.push(gateHint.run)
+      }
+    }
+    if (!items.length) return
+
+    let batchMap: Map<string, BatchJobStatus> | undefined
+    if (this.batchStatusSupported && typeof this.onyx.jobsStatus === "function") {
+      try {
+        const res = await this.onyx.jobsStatus(batchIds)
+        batchMap = new Map(res.jobs.map((j) => [j.id, j]))
+      } catch (e) {
+        if (e instanceof OnyxApiError && (e.status === 404 || e.status === 405)) {
+          this.batchStatusSupported = false
+          this.log(
+            `batch /jobs/status unavailable (HTTP ${e.status}); falling back to per-job polling`
+          )
+        } else {
+          this.log(`batch job status poll: ${(e as Error).message}`)
+          return
+        }
+      }
+    }
+
+    for (const item of items) {
+      if (batchMap) {
+        const st = batchMap.get(item.id)
+        if (!st || st.status !== "ended") continue
+        if (item.scoringId && st.outcome === "succeeded") {
+          const sc = batchMap.get(item.scoringId)
+          if (sc && sc.status !== "ended") continue
+        }
+      }
+      await this.siteResult(item.id, item.task, seen, batchMap, item).catch((e: Error) =>
+        this.log(`experiment ${short(item.id)}: ${e.message}`)
+      )
+    }
+  }
+
+  private async siteResult(
+    id: string,
+    task: string,
+    seen: Map<string, number>,
+    batchMap?: Map<string, BatchJobStatus>,
+    hint?: {
+      endpoint?: string
+      scoringId: string | null
+      simScoringId: string | null
+      gateHint: { run: string; on: string } | null
+    }
+  ) {
+    const batched = batchMap?.get(id)
+    const job = batched
+      ? {
+          attempt: batched.attempt,
+          state: batched.status,
+          outcome: batched.outcome,
+          failure: batched.failure,
+          reason: batched.reason,
+        }
+      : ((await this.onyx.getJob(id)) as {
+          attempt: number
+          state: string
+          outcome: string | null
+          failure: string | null
+          reason: string | null
+        })
     if (job.state !== "ended") return
-    const item = (await this.onyx.getEntity(id)) as { props: Record<string, unknown> }
-    const props = item.props ?? {}
     const ranOk = job.outcome === "succeeded"
     // the experiment is its run (stages.ts). Its scoring is a job of its own after it, noted when
     // it was submitted (tools.ts): the worker hears of the experiment once that has ended too.
     // One with no scoring isn't scored: its endpoint has no scorer
     const scoringId =
-      this.run.read<Record<string, string>>(`workers/${task}/scorings.json`)?.[id] ?? null
+      hint !== undefined
+        ? hint.scoringId
+        : (this.run.read<Record<string, string>>(`workers/${task}/scorings.json`)?.[id] ?? null)
     const unscored = scoringId === null
-    const scoring = scoringId && ranOk ? await this.scoringOf(scoringId) : null
+    const scoring =
+      scoringId && ranOk
+        ? await this.scoringFromBatchOrApi(scoringId, batchMap, { endpoint: hint?.endpoint })
+        : null
     if (scoringId && ranOk && !scoring?.ended) return
     // the end can be visible a moment before the fold records its results: look again a few times
     const looks = (seen.get(id) ?? 0) + 1
@@ -1252,49 +1501,25 @@ export class Supervisor {
       if (since < SITE_METRIC_LOOKS) return
     }
     seen.delete(`${id}:score`)
-    // how it ended, for the worker: as its run did, and as its scoring did when that ran
-    const outcome = scoring ? scoring.outcome : job.outcome
-    const ok = outcome === "succeeded"
-    const listed = await this.onyx.jobFiles(id).catch((e: Error) => {
-      this.log(`experiment ${short(id)}: its files: ${e.message}`)
-      return { site: null, dir: null, files: [] } as JobFiles
-    })
-    // this machine's own site: its files are on this disk, in the site's state folder where the
-    // site said (it has no file server), and are read there. Another machine's are downloaded
-    // ONYX_RESEARCH_FILES=storage reads those in the org's storage from there even here (to
-    // check that path end to end)
-    const fromStorage = process.env.ONYX_RESEARCH_FILES === "storage"
-    const local = (l: JobFiles) =>
-      l.site !== null &&
-      l.site.id === this.siteId &&
-      l.dir !== null &&
-      !(fromStorage && l.files.some((f) => f.stored))
-        ? siteFolder(l.dir)
-        : null
-    const here = local(listed)
-    const why = !ranOk
-      ? `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
-      : scoring && !ok
-        ? `It ran, but its scoring failed (${scoring.why}), so it has no metrics. What the run left is here; the scoring's log is score/${SITE_LOG}.`
-        : ""
-    const filesDir = join(this.experimentsDir(task), short(id))
-    const into = async (job: string, l: JobFiles | null, sub: string) => {
-      l ??= await this.onyx.jobFiles(job).catch(() => ({ site: null, dir: null, files: [] }))
-      const dir = join(filesDir, sub)
-      const at = local(l)
-      const got = at ? copyFiles(at, dir) : await this.download(job, l.files, dir)
-      return got.map((f) => (sub ? `${sub}/${f}` : f))
-    }
-    // its run's kind of unit may be gated (docs/jobs.md, "Gates"): the app then put the run
-    // behind a run of the same commit on the gate's kind, and says which on the run. That run's
-    // scoring, when the campaign has that endpoint, is a job of this run's own (tools.ts)
-    const gate = await this.gateOf(id).catch(() => null)
+
+    const item = (await this.onyx.getEntity(id)) as { props?: Record<string, unknown> }
+    const props = item.props ?? {}
+
+    // its run's kind of unit may be gated (docs/jobs.md, "Gates"): resolve using batch status
+    // directly whenever available so we avoid redundant `getEntity` round-trips
+    const gate = await this.resolveGate(props, hint?.gateHint ?? null, batchMap).catch(() => null)
     const simScoring = gate
-      ? (this.run.read<Record<string, string>>(`workers/${task}/sims.json`)?.[id] ?? null)
+      ? hint !== undefined
+        ? hint.simScoringId
+        : (this.run.read<Record<string, string>>(`workers/${task}/sims.json`)?.[id] ?? null)
       : null
     let sim: ExperimentResult["sim"]
     if (gate) {
-      const scored = simScoring ? await this.scoringOf(simScoring).catch(() => null) : null
+      const scored = simScoring
+        ? await this.scoringFromBatchOrApi(simScoring, batchMap, { endpoint: gate.on }).catch(
+            () => null
+          )
+        : null
       let note: string | undefined
       if (simScoring && !gate.failed) {
         // the experiment can end before the gate run's scoring does: the worker is told once
@@ -1321,6 +1546,40 @@ export class Supervisor {
         ...(note ? { note } : {}),
       }
     }
+
+    // how it ended, for the worker: as its run did, and as its scoring did when that ran
+    const outcome = scoring ? scoring.outcome : job.outcome
+    const ok = outcome === "succeeded"
+    const listed = await this.onyx.jobFiles(id).catch((e: Error) => {
+      this.log(`experiment ${short(id)}: its files: ${e.message}`)
+      return { site: null, dir: null, files: [] } as JobFiles
+    })
+    // this machine's own site: its files are on this disk, in the site's state folder where the
+    // site said (it has no file server), and are read there. Another machine's are downloaded
+    // ONYX_RESEARCH_FILES=storage reads those in the org's storage from there even here (to
+    // check that path end to end)
+    const fromStorage = process.env.ONYX_RESEARCH_FILES === "storage"
+    const local = (l: JobFiles) =>
+      l.site !== null &&
+      l.site.id === this.siteId &&
+      l.dir !== null &&
+      !(fromStorage && l.files.some((f) => f.stored))
+        ? siteFolder(l.dir)
+        : null
+    const here = local(listed)
+    const why = !ranOk
+      ? `${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}`
+      : scoring && !ok
+        ? `It ran, but its scoring failed (${scoring.why}), so it has no metrics. What the run left is here; the scoring's log is score/${SITE_LOG}.`
+        : ""
+    const filesDir = join(this.experimentsDir(task), short(id))
+    const into = async (jobId: string, l: JobFiles | null, sub: string) => {
+      l ??= await this.onyx.jobFiles(jobId).catch(() => ({ site: null, dir: null, files: [] }))
+      const dir = join(filesDir, sub)
+      const at = local(l)
+      const got = at ? copyFiles(at, dir) : await this.download(jobId, l.files, dir)
+      return got.map((f) => (sub ? `${sub}/${f}` : f))
+    }
     seen.delete(id)
     // what the run left, the record, is the experiment's files, with its scoring's beside them
     // (score/)
@@ -1344,7 +1603,7 @@ export class Supervisor {
     const tail =
       gateLine +
       (!scoring && typeof props.log_tail === "string" && props.log_tail ? props.log_tail : log)
-    this.state.results[id] = {
+    const result: ExperimentResult = {
       id,
       task,
       endpoint: String(props.endpoint ?? "a site's endpoint"),
@@ -1362,33 +1621,112 @@ export class Supervisor {
       files,
       endedAt: Date.now(),
     }
-    this.save()
+    this.state.results[id] = result
+    this.saveResult(result)
+    this.run.appendEvent(
+      "experiment_ended",
+      { endpoint: result.endpoint, outcome, metrics },
+      { task, entityId: id }
+    )
     this.log(
       `experiment ${short(id)} ended on ${here ? "this machine's site" : (listed.site?.name ?? "a site")}: ${outcome} ${JSON.stringify(metrics)}, ${files.length} files`
     )
   }
 
   /**
-   * The run the app put in front of a run whose kind of unit is gated (docs/jobs.md, "Gates"):
-   * on which kind, and how it ended.
+   * Resolve gate run status from already-fetched props + batch status map without extra
+   * `getEntity` round-trips when batch status already carries the gate's outcome/reason.
    */
-  private async gateOf(run: string) {
-    const item = (await this.onyx.getEntity(run)) as { props: Record<string, unknown> }
-    const p = item.props ?? {}
-    if (typeof p.gate_run !== "string") return null
-    const g = (await this.onyx.getEntity(p.gate_run)) as {
+  private async resolveGate(
+    props: Record<string, unknown>,
+    hint: { run: string; on: string } | null,
+    batchMap?: Map<string, BatchJobStatus>
+  ) {
+    const gateRun = typeof props.gate_run === "string" ? props.gate_run : (hint?.run ?? null)
+    if (!gateRun) return null
+    const gateOn =
+      typeof props.gate_on === "string"
+        ? props.gate_on
+        : (hint?.on ?? "the kind of unit it's gated on")
+    const batched = batchMap?.get(gateRun)
+    if (batched) {
+      const outcome = String(
+        batched.outcome ?? (batched.status === "ended" ? "unknown" : "not ended")
+      )
+      return {
+        run: gateRun,
+        on: gateOn,
+        outcome,
+        failed: outcome === "failed" || outcome === "cancelled",
+        why: String(batched.reason ?? batched.failure ?? outcome),
+      }
+    }
+    const g = (await this.onyx.getEntity(gateRun)) as {
       statusClass?: string
       status?: string
-      props: Record<string, unknown>
+      props?: Record<string, unknown>
     }
     const outcome = String(g.statusClass ?? g.status ?? "not ended")
     return {
-      run: p.gate_run,
-      on: String(p.gate_on ?? "the kind of unit it's gated on"),
+      run: gateRun,
+      on: gateOn,
       outcome,
       failed: outcome === "failed" || outcome === "cancelled",
       why: String(g.props?.failure_reason ?? g.props?.reason ?? outcome),
     }
+  }
+
+  /**
+   * Resolve scoring job outcome, metrics, and `time_limit_s` from batch status when available,
+   * preserving the scoring's time limit (never hardcoding `limitS: 0`) without redundant entity
+   * reads once a scoring has already ended.
+   */
+  private async scoringFromBatchOrApi(
+    id: string,
+    batchMap?: Map<string, BatchJobStatus>,
+    opts: { endpoint?: string; limitS?: number } = {}
+  ) {
+    const batched = batchMap?.get(id)
+    if (batched) {
+      const ended = batched.status === "ended"
+      const batchLimit = (batched as { timeLimitS?: unknown }).timeLimitS
+      let limitS: number
+      if (typeof batchLimit === "number" && Number.isFinite(batchLimit) && batchLimit > 0) {
+        limitS = batchLimit
+      } else if (
+        typeof opts.limitS === "number" &&
+        Number.isFinite(opts.limitS) &&
+        opts.limitS > 0
+      ) {
+        limitS = opts.limitS
+      } else if (this.scoringLimits.has(id)) {
+        limitS = this.scoringLimits.get(id)!
+      } else {
+        const localLimit = opts.endpoint ? (timeLimits(this.run, this.cfg)[opts.endpoint] ?? 0) : 0
+        if (!ended) {
+          const item = (await this.onyx.getEntity(id).catch(() => null)) as {
+            props?: Record<string, unknown>
+          } | null
+          const entityLimit = item?.props?.time_limit_s
+          limitS =
+            typeof entityLimit === "number" && Number.isFinite(entityLimit) && entityLimit > 0
+              ? entityLimit
+              : localLimit
+          if (limitS > 0) this.scoringLimits.set(id, limitS)
+        } else {
+          limitS = localLimit
+        }
+      }
+      if (ended) this.scoringLimits.delete(id)
+      return {
+        ended,
+        outcome: batched.outcome,
+        why: `${batched.failure ?? batched.outcome ?? "failed"}: ${batched.reason ?? "no reason given"}`,
+        metrics: { ...batched.metrics },
+        limitS,
+      }
+    }
+    return this.scoringOf(id)
   }
 
   /** A scoring (an experiment's, or a gate run's): whether it has ended, how, and its metrics. */
@@ -1422,76 +1760,141 @@ export class Supervisor {
     )
   }
 
-  // ------------------------------------------------------------ the var-op
+  // ------------------------------------------------------------ the var-op (hierarchical per-track)
 
-  private activeHypotheses(): number {
-    let b: Board
+  private readBoardSafe(): Board {
     try {
-      b = this.run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }
+      return this.run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }
     } catch (e) {
-      // the var-op's file, unreadable: it'll be told when it next runs `board`; the run goes on
       this.log(`board.json: ${(e as Error).message}`)
-      return 0
+      return { tracks: [], hypotheses: [] }
     }
+  }
+
+  private activeHypotheses(board = this.readBoardSafe(), trackId?: string): number {
     // the ones that want a slot: queued, or a worker working. One waiting on its experiments has none
-    return b.hypotheses.filter((h) => {
+    return board.hypotheses.filter((h) => {
+      if (trackId && h.track !== trackId) return false
       const phase = this.state.workers[h.task]?.phase
       return phase !== "done" && phase !== "waiting"
     }).length
   }
 
+  /** Recompute UCB + velocity + weight slot allocations across tracks. */
+  private refreshTrackBudgets(board = this.readBoardSafe()): TrackBudgetAllocation[] {
+    const primary = this.cfg.metrics[0]!
+    const summaries = summarizeTracksForAllocation(
+      board,
+      this.state.workers,
+      this.state.results,
+      primary.key
+    )
+    this.trackAllocations = allocateTrackBudgets({
+      tracks: summaries,
+      totalSlots: this.cfg.workers,
+      better: primary.better,
+    })
+    this.lastBudgetAt = Date.now()
+    if (this.trackAllocations.length) {
+      this.run.appendEvent("budget_allocated", {
+        allocations: this.trackAllocations.map((a) => ({
+          trackId: a.trackId,
+          slots: a.slots,
+          score: Number(a.score.toFixed(4)),
+        })),
+      })
+    }
+    return this.trackAllocations
+  }
+
   private async varopLoop() {
     while (!this.done()) {
-      if (!this.varopBusy && !this.past()) {
-        const v = this.state.varop
-        const inbox = readdirSync(this.run.path("inbox"))
-        const now = Date.now()
-        const due =
-          // its first wake plans the run
-          v.wakes === 0 ||
-          this.state.unseen.length > 0 ||
-          inbox.length > 0 ||
-          // workers' findings mid-hypothesis: batched, not once per turn
-          ((this.state.turnNotes?.length ?? 0) > 0 && now - v.lastWake > VAROP_NOTES_MS) ||
-          // a short queue, unless its last wake chose to queue nothing: then only an event or
-          // the tick wakes it (no point waking it to say nothing changed)
-          (!v.idle && this.activeHypotheses() < this.cfg.workers && now - v.lastWake > 60_000) ||
-          now - v.lastWake > VAROP_TICK_MS
-        if (due) {
-          this.varopBusy = true
-          void this.track(this.wakeVarop(inbox))
-            .catch((e: Error) => this.log(`var-op: ${e.message}`))
-            .finally(() => (this.varopBusy = false))
-        }
-      }
+      if (!this.past()) this.planTick()
       await sleep(3000)
     }
   }
 
-  private async wakeVarop(inbox: string[]) {
+  /** One scheduling tick for portfolio vs. per-track planning wakes. */
+  private planTick(now = Date.now()) {
     const v = this.state.varop
-    const seen = this.state.unseen.splice(0)
-    const notes = (this.state.turnNotes ?? []).splice(0)
-    v.lastWake = Date.now()
-    v.wakes++
-    this.save()
-    const proposedBefore = this.run.read<Board>("board.json")?.hypotheses.length ?? 0
-    const steered: [file: string, text: string][] = []
+    const inbox = readdirSync(this.run.path("inbox"))
+    const board = this.readBoardSafe()
+
+    // Portfolio-level wake: first wake, user steering inbox, no tracks yet, or periodic portfolio tick.
+    // Guarded with `planningTracks.size === 0` so portfolio wakes never race with active per-track
+    // planners on `journal.md` / `proposedBefore`, and `!portfolioWanted` prevents new track wakes
+    // from starving a waiting portfolio wake.
+    const portfolioWanted =
+      v.wakes === 0 ||
+      inbox.length > 0 ||
+      board.tracks.length === 0 ||
+      now - v.lastWake > VAROP_TICK_MS
+    const portfolioDue = !this.varopBusy && this.planningTracks.size === 0 && portfolioWanted
+
+    if (portfolioDue) {
+      this.varopBusy = true
+      void this.track(this.wakeVarop(inbox))
+        .catch((e: Error) => this.log(`var-op: ${e.message}`))
+        .finally(() => (this.varopBusy = false))
+    } else if (v.wakes > 0 && board.tracks.length > 0 && !this.varopBusy && !portfolioWanted) {
+      // Hierarchical per-track planning concurrency: each active track plans independently
+      // against its own strictly bounded frontier digest coordinated by the portfolio allocator
+      if (now - this.lastBudgetAt > 30_000 || !this.trackAllocations.length) {
+        this.refreshTrackBudgets(board)
+      }
+      const taskToTrack = new Map<string, string>()
+      for (const h of board.hypotheses) taskToTrack.set(h.task, h.track)
+      const trackById = new Map(board.tracks.map((t) => [t.id, t]))
+
+      for (const alloc of this.trackAllocations) {
+        if (alloc.slots <= 0 || this.planningTracks.has(alloc.trackId)) continue
+        const track = trackById.get(alloc.trackId)
+        if (!track) continue
+        const lastWake = this.trackLastWake.get(track.id) ?? v.lastWake
+        const hasUnseen = this.state.unseen.some((t) => taskToTrack.get(t) === track.id)
+        const hasNotes =
+          (this.state.turnNotes ?? []).some((n) => taskToTrack.get(n.task) === track.id) &&
+          now - lastWake > VAROP_NOTES_MS
+        const needsWork =
+          !v.idle && this.activeHypotheses(board, track.id) < alloc.slots && now - lastWake > 60_000
+        if (!hasUnseen && !hasNotes && !needsWork) continue
+
+        // Claim only this track's unseen tasks and turn notes
+        const trackSeen: string[] = []
+        this.state.unseen = this.state.unseen.filter((t) => {
+          if (taskToTrack.get(t) === track.id) {
+            trackSeen.push(t)
+            return false
+          }
+          return true
+        })
+        const trackNotes: TurnNote[] = []
+        this.state.turnNotes = (this.state.turnNotes ?? []).filter((n) => {
+          if (taskToTrack.get(n.task) === track.id) {
+            trackNotes.push(n)
+            return false
+          }
+          return true
+        })
+        this.save()
+        this.planningTracks.add(track.id)
+        this.trackLastWake.set(track.id, now)
+        void this.track(this.wakeTrackPlanner(track, alloc, trackSeen, trackNotes))
+          .catch((e: Error) => this.log(`track planner ${short(track.id)}: ${e.message}`))
+          .finally(() => this.planningTracks.delete(track.id))
+      }
+    }
+  }
+
+  private formatWorkerUpdate(seen: string[], notes: TurnNote[]): string[] {
     const parts: string[] = []
-    if (v.wakes === 1) parts.push("Your first wake: plan the run.")
-    // a refused command can read as the whole shell refused, and a wake that took it so queued
-    // nothing (in one run, the first wake's proposals went out as one command with variables in it)
-    if (v.refused?.length)
-      parts.push(
-        `## Refused at your last wake\n\n${v.refused.map((c) => `- \`${c.replace(/\s+/g, " ").slice(0, 300)}\``).join("\n")}\n\nA command with anything but \`onyx research\` in it (a variable assignment, another program) is refused whole. A refused command is refused on its own: \`onyx research\` commands still work.`
-      )
     for (const task of seen) {
       const w = this.state.workers[task]
       if (!w) continue
       const exps = w.experiments
         .map((id) => this.state.results[id])
         .filter((r): r is ExperimentResult => !!r)
-      const ghost = this.run.path("ghosts", `${w.agent}.md`)
+      const ghostText = this.run.readGhost(w.agent)
       const stopped = w.ended?.outcome !== "succeeded"
       parts.push(
         `## Worker ${short(task)} ${stopped ? "stopped without finishing" : "finished"} hypothesis ${w.hypothesis}: ${w.title ?? ""}\n\n${
@@ -1509,10 +1912,9 @@ export class Supervisor {
                   .join(" ")} @${r.commit}`
             )
             .join("\n") || "- no experiments"
-        }\n\n${existsSync(ghost) ? `Its state:\n${readFileSync(ghost, "utf8").slice(0, 2500)}` : "It left no state."}\n\nIts insights: onyx research related --item ${w.hypothesis}`
+        }\n\n${ghostText ? `Its state:\n${ghostText.slice(0, 2500)}` : "It left no state."}\n\nIts insights: onyx research related --item ${w.hypothesis}`
       )
     }
-    // the latest from each worker still under way: what it said as its turn ended
     const latest = new Map(notes.map((n) => [n.task, n]))
     for (const n of latest.values()) {
       const w = this.state.workers[n.task]
@@ -1521,58 +1923,169 @@ export class Supervisor {
         `## Worker ${short(n.task)} (hypothesis ${w.hypothesis}: ${w.title ?? ""}), still under way, after its turn ${n.turn}\n\n${n.text}`
       )
     }
-    for (const f of inbox) {
-      const text = readFileSync(this.run.path("inbox", f), "utf8")
-      parts.push(`## The user says\n\n${text}`)
-      steered.push([f, text])
-      rmSync(this.run.path("inbox", f))
+    return parts
+  }
+
+  /**
+   * Per-track planning wake: plans hypotheses for one track against its strictly bounded frontier
+   * digest, allowing independent tracks to plan in parallel without head-of-line blocking.
+   */
+  private async wakeTrackPlanner(
+    track: TrackRecord,
+    allocation: TrackBudgetAllocation,
+    seen: string[],
+    notes: TurnNote[]
+  ) {
+    const v = this.state.varop
+    const board = this.readBoardSafe()
+    const pendingByTask: Record<string, string[]> = {}
+    for (const w of Object.values(this.state.workers)) {
+      if (w.phase !== "done") pendingByTask[w.task] = this.pendingOf(w.task)
     }
-    const journal = this.run.path("journal.md")
-    parts.push(
-      `## Your journal${
-        existsSync(journal)
-          ? ` (its latest ${JOURNAL_LINES} lines)\n${readFileSync(journal, "utf8").trim().split("\n").slice(-JOURNAL_LINES).join("\n")}`
-          : "\n\n(empty)"
-      }`
-    )
-    parts.push(`## The board\n\n${boardText(this.run, this.cfg)}`)
-    parts.push(
-      "Update the board, write in your journal what your next wake needs, and end your turn."
-    )
-    this.log(
-      `var-op wakes (${v.wakes}): ${seen.length} finished, ${notes.length} turn notes, ${inbox.length} messages`
-    )
-    const r = await runAgent({
-      agent: this.cfg.agent,
-      prompt: varopPrompt(parts.join("\n\n")),
-      model: modelFor(this.cfg, "varop"),
-      cwd: this.repo,
-      env: agentEnv(this.run, this.cfg, v.agent),
-      // a fresh fork of the base agent at every wake: what it knows is the codebase, the brief and
-      // what this wake shows it, so its context doesn't grow over the run
-      resume: this.state.base.session!,
-      fork: true,
-      log: this.run.path("logs", "varop.log"),
-      signal: this.halt.signal,
-      // it plans: it reads the code and works the board, and workers do the rest
-      tools: readOnlyTools(["onyx research *"]),
+    const digest = buildTrackFrontierDigest({
+      track,
+      hypotheses: board.hypotheses,
+      workers: this.state.workers,
+      results: this.state.results,
+      pendingByTask,
+      metrics: this.cfg.metrics,
+      allocatedSlots: allocation.slots,
     })
-    if (r.session) v.session = r.session
-    if (r.aborted) {
-      // stopped before it could act on them: what it was shown waits for its next wake, after a restart
+
+    const parts: string[] = [
+      `Per-track planning wake for track ${track.id} ("${track.name}"). Allocated slot budget: ${allocation.slots} (score ${allocation.score.toFixed(2)}). Propose or adjust hypotheses for THIS track only.`,
+      ...this.formatWorkerUpdate(seen, notes),
+      `## Track Frontier Digest\n\n${digest.text}`,
+      "Propose hypotheses on this track up to its slot budget, update the track if warranted, write a concise journal note, and end your turn.",
+    ]
+    this.log(
+      `track planner (${short(track.id)} "${track.name}", budget=${allocation.slots}): ${seen.length} finished, ${notes.length} turn notes`
+    )
+    const restore = () => {
+      this.state.unseen.unshift(...seen)
+      ;(this.state.turnNotes ??= []).unshift(...notes)
+      this.save()
+    }
+    let r: AgentResult
+    try {
+      r = await (this.opts.runAgent ?? runAgent)({
+        agent: this.cfg.agent,
+        prompt: varopPrompt(parts.join("\n\n")),
+        model: modelFor(this.cfg, "varop"),
+        cwd: this.repo,
+        env: agentEnv(this.run, this.cfg, v.agent),
+        resume: this.state.base.session!,
+        fork: true,
+        log: this.run.path("logs", `varop-${short(track.id)}.log`),
+        signal: this.halt.signal,
+        tools: readOnlyTools(["onyx research *"]),
+      })
+    } catch (err) {
+      restore()
+      throw err
+    }
+    if (r.aborted || !r.ok) {
+      restore()
+      this.trackLastWake.set(track.id, Date.now())
+      this.log(
+        r.aborted
+          ? `track planner ${short(track.id)} stopped mid-turn; updates kept for restart`
+          : `track planner ${short(track.id)} failed; updates restored for next wake (${r.text.replace(/\s+/g, " ").slice(0, 200)})`
+      )
+      return
+    }
+    this.trackLastWake.set(track.id, Date.now())
+    this.log(`track planner ${short(track.id)}: ${r.text.replace(/\s+/g, " ").slice(0, 240)}`)
+  }
+
+  private async wakeVarop(inbox: string[]) {
+    const v = this.state.varop
+    const seen = this.state.unseen.splice(0)
+    const notes = (this.state.turnNotes ?? []).splice(0)
+    const steered: [file: string, text: string][] = []
+    const restore = () => {
       this.state.unseen.unshift(...seen)
       ;(this.state.turnNotes ??= []).unshift(...notes)
       for (const [f, text] of steered) writeFileSync(this.run.path("inbox", f), text)
       this.save()
-      this.log("var-op stopped mid-turn; it sees the same again after a restart")
+    }
+    v.lastWake = Date.now()
+    v.wakes++
+    this.save()
+    let proposedBefore = 0
+    let r: AgentResult
+    try {
+      proposedBefore = this.readBoardSafe().hypotheses.length
+      const parts: string[] = []
+      if (v.wakes === 1) parts.push("Your first wake: plan the run.")
+      // a refused command can read as the whole shell refused, and a wake that took it so queued
+      // nothing (in one run, the first wake's proposals went out as one command with variables in it)
+      if (v.refused?.length)
+        parts.push(
+          `## Refused at your last wake\n\n${v.refused.map((c) => `- \`${c.replace(/\s+/g, " ").slice(0, 300)}\``).join("\n")}\n\nA command with anything but \`onyx research\` in it (a variable assignment, another program) is refused whole. A refused command is refused on its own: \`onyx research\` commands still work.`
+        )
+      parts.push(...this.formatWorkerUpdate(seen, notes))
+      for (const f of inbox) {
+        const text = readFileSync(this.run.path("inbox", f), "utf8")
+        parts.push(`## The user says\n\n${text}`)
+        steered.push([f, text])
+        rmSync(this.run.path("inbox", f))
+      }
+      const journal = this.run.path("journal.md")
+      parts.push(
+        `## Your journal${
+          existsSync(journal)
+            ? ` (its latest ${JOURNAL_LINES} lines)\n${readFileSync(journal, "utf8").trim().split("\n").slice(-JOURNAL_LINES).join("\n")}`
+            : "\n\n(empty)"
+        }`
+      )
+      const allocations = this.refreshTrackBudgets()
+      const digest = buildCampaignFrontierDigest(this.run, this.cfg, { allocations })
+      parts.push(`## The board (bounded frontier digest)\n\n${digest.text}`)
+      parts.push(
+        "Update the board, write in your journal what your next wake needs, and end your turn."
+      )
+      this.log(
+        `var-op wakes (${v.wakes}): ${seen.length} finished, ${notes.length} turn notes, ${inbox.length} messages`
+      )
+      r = await (this.opts.runAgent ?? runAgent)({
+        agent: this.cfg.agent,
+        prompt: varopPrompt(parts.join("\n\n")),
+        model: modelFor(this.cfg, "varop"),
+        cwd: this.repo,
+        env: agentEnv(this.run, this.cfg, v.agent),
+        // a fresh fork of the base agent at every wake: what it knows is the codebase, the brief and
+        // what this wake shows it, so its context doesn't grow over the run
+        resume: this.state.base.session!,
+        fork: true,
+        log: this.run.path("logs", "varop.log"),
+        signal: this.halt.signal,
+        // it plans: it reads the code and works the board, and workers do the rest
+        tools: readOnlyTools(["onyx research *"]),
+      })
+    } catch (err) {
+      restore()
+      throw err
+    }
+    if (r.session) v.session = r.session
+    if (r.aborted || !r.ok) {
+      // stopped or failed before acting on them: preserve unseen, turn notes, and inbox for next wake
+      restore()
+      this.log(
+        r.aborted
+          ? "var-op stopped mid-turn; it sees the same again after a restart"
+          : `var-op failed; updates and inbox restored for next wake (${r.text.replace(/\s+/g, " ").slice(0, 200)})`
+      )
       return
     }
     v.refused = r.denied
-    // it chose to queue nothing: a short queue alone won't wake it again, an event will. Not when a
-    // command was refused: it may not have chosen to, and its next wake is told what was refused
-    v.idle =
-      !r.denied.length &&
-      (this.run.read<Board>("board.json")?.hypotheses.length ?? 0) === proposedBefore
+    // When per-track planning is active (eligible tracks exist), portfolio wakes coordinate tracks
+    // rather than proposing directly — never set global `v.idle = true` and starve track wakes.
+    const boardAfter = this.readBoardSafe()
+    const perTrackActive = boardAfter.tracks.some((t) => isTrackEligible(t))
+    v.idle = perTrackActive
+      ? false
+      : !r.denied.length && boardAfter.hypotheses.length === proposedBefore
     this.save()
     this.log(`var-op: ${r.text.replace(/\s+/g, " ").slice(0, 300)}`)
   }
@@ -1582,9 +2095,13 @@ export async function runResearch(cfgPath: string, opts: { minutes?: number } = 
   const cfg = loadConfig(cfgPath)
   preflight(cfg)
   const run = runDirFor(cfg)
-  const link = plotLink(run)
-  if (link) console.log(`its plot: ${link}`)
-  await new Supervisor(cfg, run, opts).start()
+  try {
+    const link = plotLink(run)
+    if (link) console.log(`its plot: ${link}`)
+    await new Supervisor(cfg, run, opts).start()
+  } finally {
+    run.close()
+  }
 }
 
 /** A job's files, copied from this machine's site's folder into a worker's: what was copied, by path. */
@@ -1689,18 +2206,22 @@ export function plotLink(run: RunDir): string | null {
  */
 export async function plot(cfgPath: string): Promise<string> {
   const run = runDirFor(loadConfig(cfgPath))
-  const state = run.read<RunState>("state.json")
-  const link = plotLink(run)
-  if (!state || !link) throw new Error("no run here yet: run `onyx research setup` first")
-  const board = run.read<Board>("board.json")
-  const edges = (board?.hypotheses ?? []).map((h) => ({
-    rel: "in_campaign",
-    src: h.id,
-    dst: state.campaign,
-  }))
-  for (let i = 0; i < edges.length; i += 500)
-    await client(run.dir).ingest({ items: [], edges: edges.slice(i, i + 500) })
-  return link
+  try {
+    const state = run.read<RunState>("state.json")
+    const link = plotLink(run)
+    if (!state || !link) throw new Error("no run here yet: run `onyx research setup` first")
+    const board = run.read<Board>("board.json")
+    const edges = (board?.hypotheses ?? []).map((h) => ({
+      rel: "in_campaign",
+      src: h.id,
+      dst: state.campaign,
+    }))
+    for (let i = 0; i < edges.length; i += 500)
+      await client(run.dir).ingest({ items: [], edges: edges.slice(i, i + 500) })
+    return link
+  } finally {
+    run.close()
+  }
 }
 
 /**
@@ -1710,26 +2231,31 @@ export async function plot(cfgPath: string): Promise<string> {
 export function limit(cfgPath: string, endpoint?: string, seconds?: string): number {
   const cfg = loadConfig(cfgPath)
   const run = runDirFor(cfg)
-  if (!endpoint) {
-    for (const [type, s] of Object.entries(timeLimits(run, cfg))) console.log(`${type}\t${s} s`)
+  try {
+    if (!endpoint) {
+      for (const [type, s] of Object.entries(timeLimits(run, cfg))) console.log(`${type}\t${s} s`)
+      return 0
+    }
+    const s = Number(seconds)
+    if (!Number.isInteger(s) || s < 1 || s > 86_400) {
+      console.error("usage: onyx research limit <config> <endpoint> <seconds, 1 to 86400>")
+      return 2
+    }
+    const { was, now } = setTimeLimit(run, cfg, endpoint, s)
+    writeFileSync(
+      run.path("inbox", `${Date.now()}-limit.md`),
+      `The time limit for each experiment on \`${endpoint}\` is now ${now} s (it was ${was} s): an experiment still running at it is stopped, and fails. It applies to experiments sent from now on.`
+    )
+    console.log(`${endpoint}: ${was} s -> ${now} s, for experiments sent from now on`)
     return 0
+  } finally {
+    run.close()
   }
-  const s = Number(seconds)
-  if (!Number.isInteger(s) || s < 1 || s > 86_400) {
-    console.error("usage: onyx research limit <config> <endpoint> <seconds, 1 to 86400>")
-    return 2
-  }
-  const { was, now } = setTimeLimit(run, cfg, endpoint, s)
-  writeFileSync(
-    run.path("inbox", `${Date.now()}-limit.md`),
-    `The time limit for each experiment on \`${endpoint}\` is now ${now} s (it was ${was} s): an experiment still running at it is stopped, and fails. It applies to experiments sent from now on.`
-  )
-  console.log(`${endpoint}: ${was} s -> ${now} s, for experiments sent from now on`)
-  return 0
 }
 
 /** A message to the var-op from the user or the orchestrator, read when it's next woken. */
 export function steer(cfgPath: string, message: string) {
-  const run = runDirFor(loadConfig(cfgPath))
-  writeFileSync(run.path("inbox", `${Date.now()}.md`), message)
+  const inbox = join(runDirPathFor(loadConfig(cfgPath)), "inbox")
+  mkdirSync(inbox, { recursive: true })
+  writeFileSync(join(inbox, `${Date.now()}.md`), message)
 }

@@ -26,7 +26,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, relative } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { parseArgs } from "node:util"
 
 import { OnyxClient } from "../sdk"
@@ -37,7 +37,7 @@ import { sideClient, signIn } from "./platform"
 import { COMPUTE, ensureSite, siteFolder } from "./site"
 import { recordsProps, scoringLink } from "./stages"
 import { recordJobs, type RunState } from "./state"
-import { downloadFiles, runDirFor, runFacts, slug } from "./supervisor"
+import { downloadFiles, runDirFor, runDirPathFor, runFacts, slug } from "./supervisor"
 
 type Endpoint = LoadedConfig["endpoints"][number]
 
@@ -52,10 +52,10 @@ function endpointOf(cfg: LoadedConfig, type: string | undefined): Endpoint {
   return ep
 }
 
-const sampleDir = (cfg: LoadedConfig, ep: Endpoint) => runDirFor(cfg).path("samples", ep.type)
+const sampleDir = (cfg: LoadedConfig, ep: Endpoint) => join(runDirPathFor(cfg), "samples", ep.type)
 /** which job a sample is: kept beside its folder, since a site that serves no files leaves none */
 const sampleJob = (cfg: LoadedConfig, ep: Endpoint) =>
-  runDirFor(cfg).path("samples", `${ep.type}.json`)
+  join(runDirPathFor(cfg), "samples", `${ep.type}.json`)
 
 type Listed = Awaited<ReturnType<OnyxClient["jobFiles"]>>
 
@@ -110,8 +110,18 @@ const filesIn = (dir: string) =>
     .map((d) => relative(dir, join(d.parentPath, d.name)))
     .sort()
 
+export interface SampleDeps {
+  ensureSite?: typeof ensureSite
+  signIn?: typeof signIn
+  sideClient?: typeof sideClient
+}
+
 /** One run of an endpoint, kept as its sample record: the folder it's in. */
-export async function sample(cfgPath: string, argv: string[]): Promise<number> {
+export async function sample(
+  cfgPath: string,
+  argv: string[],
+  deps: SampleDeps = {}
+): Promise<number> {
   const { values: o } = parseArgs({
     args: argv,
     options: { endpoint: { type: "string" }, packet: { type: "string" } },
@@ -119,63 +129,70 @@ export async function sample(cfgPath: string, argv: string[]): Promise<number> {
   const cfg = loadConfig(cfgPath)
   const ep = endpointOf(cfg, o.endpoint)
   const run = runDirFor(cfg)
-  // the base branch as the remote has it: what a site can fetch
-  const repo = run.path("repo")
-  ensureClone(cfg.remote, repo, cfg.baseBranch)
-  const commit = resolveCommit(repo, cfg.baseBranch)
-  // an endpoint with a run command runs on this machine's own site; a site's, wherever its site is
-  if (!ep.site) ensureSite(signIn(), (m) => console.error(m))
-  // a key of its own: the run's stays as it is, whether or not the run is going
-  const onyx = await sideClient(slug(cfg.name), "sample")
-  const id = onyx.newId()
-  await onyx.submitJobs([
-    {
-      id,
-      type: "job",
-      on: ep.site ? ep.type : COMPUTE,
-      name: `sample record: ${ep.type}`,
-      props: {
-        // the run alone, as an experiment's is (stages.ts): it leaves a record and is judged later
-        stage: "run",
-        sample: true,
-        endpoint: ep.type,
-        packet: o.packet ?? null,
-        git_sha: commit,
-        branch: cfg.baseBranch,
-        time_limit_s: timeLimits(run, cfg)[ep.type] ?? ep.timeoutS,
-        // an endpoint that reads the run's records is given them as an experiment is (stages.ts):
-        // what the run has kept so far, none before its first run
-        ...(ep.records
-          ? recordsProps(recordJobs(run.read<RunState>("state.json")?.results ?? {}))
-          : {}),
-        git: { url: cfg.remote, commit, ref: cfg.baseBranch },
+  try {
+    // the base branch as the remote has it: what a site can fetch
+    const repo = run.path("repo")
+    ensureClone(cfg.remote, repo, cfg.baseBranch)
+    const commit = resolveCommit(repo, cfg.baseBranch)
+    // an endpoint with a run command runs on this machine's own site; a site's, wherever its site is
+    if (!ep.site)
+      await (deps.ensureSite ?? ensureSite)((deps.signIn ?? signIn)(), (m) => console.error(m))
+    // a key of its own: the run's stays as it is, whether or not the run is going
+    const onyx = await (deps.sideClient ?? sideClient)(slug(cfg.name), "sample")
+    const id = onyx.newId()
+    await onyx.submitJobs([
+      {
+        id,
+        type: "job",
+        on: ep.site ? ep.type : COMPUTE,
+        name: `sample record: ${ep.type}`,
+        props: {
+          // the run alone, as an experiment's is (stages.ts): it leaves a record and is judged later
+          stage: "run",
+          sample: true,
+          endpoint: ep.type,
+          packet: o.packet ?? null,
+          git_sha: commit,
+          branch: cfg.baseBranch,
+          time_limit_s: timeLimits(run, cfg)[ep.type] ?? ep.timeoutS,
+          // an endpoint that reads the run's records is given them as an experiment is (stages.ts):
+          // what the run has kept so far, none before its first run
+          ...(ep.records
+            ? recordsProps(recordJobs(run.read<RunState>("state.json")?.results ?? {}))
+            : {}),
+          git: { url: cfg.remote, commit, ref: cfg.baseBranch },
+        },
       },
-    },
-  ])
-  console.error(
-    `running ${ep.type} once at ${cfg.baseBranch} (${commit.slice(0, 10)}), job ${id}: waiting for it to end`
-  )
-  const job = await ended(
-    onyx,
-    id,
-    `no ${ep.site ? ep.type : COMPUTE} unit has taken it. Is a site that runs ${ep.type} up (onyx units)?`
-  )
-  const listed = await filesOf(onyx, id)
-  const dir = sampleDir(cfg, ep)
-  rmSync(dir, { recursive: true, force: true })
-  const got = await fetchInto(listed, dir)
-  // which job the sample is: what `score` scores, on the site that holds it
-  writeFileSync(sampleJob(cfg, ep), JSON.stringify({ job: id, site: listed.site?.name ?? null }))
-  if (job.outcome !== "succeeded")
-    console.error(`it ended ${job.outcome}: ${job.failure ?? ""} ${job.reason ?? ""}`.trim())
-  const ran = runFacts(join(dir, "_onyx", "run.json"), true)
-  console.log(`${dir}${listed.site ? `  (from ${listed.site.name})` : ""}`)
-  for (const f of got) console.log(`  ${f}`)
-  if (ran)
-    console.log(
-      `about the run: ${[ran.durationS !== null ? `${ran.durationS} s` : "", ...Object.entries(ran.numbers).map(([k, v]) => `${k}=${v}`)].filter(Boolean).join(", ")}`
+    ])
+    console.error(
+      `running ${ep.type} once at ${cfg.baseBranch} (${commit.slice(0, 10)}), job ${id}: waiting for it to end`
     )
-  return job.outcome === "succeeded" ? 0 : 1
+    const job = await ended(
+      onyx,
+      id,
+      `no ${ep.site ? ep.type : COMPUTE} unit has taken it. Is a site that runs ${ep.type} up (onyx units)?`
+    )
+    const listed = await filesOf(onyx, id)
+    const dir = sampleDir(cfg, ep)
+    rmSync(dir, { recursive: true, force: true })
+    const got = await fetchInto(listed, dir)
+    // which job the sample is: what `score` scores, on the site that holds it
+    const jobMetaPath = sampleJob(cfg, ep)
+    mkdirSync(dirname(jobMetaPath), { recursive: true })
+    writeFileSync(jobMetaPath, JSON.stringify({ job: id, site: listed.site?.name ?? null }))
+    if (job.outcome !== "succeeded")
+      console.error(`it ended ${job.outcome}: ${job.failure ?? ""} ${job.reason ?? ""}`.trim())
+    const ran = runFacts(join(dir, "_onyx", "run.json"), true)
+    console.log(`${dir}${listed.site ? `  (from ${listed.site.name})` : ""}`)
+    for (const f of got) console.log(`  ${f}`)
+    if (ran)
+      console.log(
+        `about the run: ${[ran.durationS !== null ? `${ran.durationS} s` : "", ...Object.entries(ran.numbers).map(([k, v]) => `${k}=${v}`)].filter(Boolean).join(", ")}`
+      )
+    return job.outcome === "succeeded" ? 0 : 1
+  } finally {
+    run.close()
+  }
 }
 
 /**
@@ -259,66 +276,70 @@ export async function score(cfgPath: string, argv: string[]): Promise<number> {
       `no sample record for ${ep.type}: onyx research sample ${cfgPath} --endpoint ${ep.type} makes one`
     )
   const run = runDirFor(cfg)
-  const repo = run.path("repo")
-  ensureClone(cfg.remote, repo, cfg.baseBranch)
-  const commit = resolveCommit(repo, cfg.baseBranch)
-  const behind = unpushed(cfg.root, commit)
-  // a key of its own: the run's stays as it is, whether or not the run is going
-  const onyx = await sideClient(slug(cfg.name), "sample")
-  const id = onyx.newId()
-  await onyx.submitJobs([
-    {
-      id,
-      type: "job",
-      on: COMPUTE,
-      name: `scorer check: ${ep.type}`,
-      links: [scoringLink(sampled)],
-      props: {
-        // a scoring, as an experiment's is (stages.ts), of the sample's record
-        stage: "score",
-        sample: true,
-        endpoint: ep.type,
-        packet: o.packet ?? null,
-        scores: sampled,
-        record: { job: sampled },
-        scorer: commit,
-        git_sha: commit,
-        branch: cfg.baseBranch,
-        time_limit_s: timeLimits(run, cfg)[ep.type] ?? ep.timeoutS,
-        git: { url: cfg.remote, commit, ref: cfg.baseBranch },
+  try {
+    const repo = run.path("repo")
+    ensureClone(cfg.remote, repo, cfg.baseBranch)
+    const commit = resolveCommit(repo, cfg.baseBranch)
+    const behind = unpushed(cfg.root, commit)
+    // a key of its own: the run's stays as it is, whether or not the run is going
+    const onyx = await sideClient(slug(cfg.name), "sample")
+    const id = onyx.newId()
+    await onyx.submitJobs([
+      {
+        id,
+        type: "job",
+        on: COMPUTE,
+        name: `scorer check: ${ep.type}`,
+        links: [scoringLink(sampled)],
+        props: {
+          // a scoring, as an experiment's is (stages.ts), of the sample's record
+          stage: "score",
+          sample: true,
+          endpoint: ep.type,
+          packet: o.packet ?? null,
+          scores: sampled,
+          record: { job: sampled },
+          scorer: commit,
+          git_sha: commit,
+          branch: cfg.baseBranch,
+          time_limit_s: timeLimits(run, cfg)[ep.type] ?? ep.timeoutS,
+          git: { url: cfg.remote, commit, ref: cfg.baseBranch },
+        },
       },
-    },
-  ])
-  console.error(
-    `scoring the sample record of ${ep.type} on the site that holds it, with the scorer at ${cfg.baseBranch} (${commit.slice(0, 10)}), job ${id}: waiting for it to end`
-  )
-  if (behind)
+    ])
     console.error(
-      `note: this checks the scorer as the remote's ${cfg.baseBranch} has it. Here there are ${behind}: commit and push to check those`
+      `scoring the sample record of ${ep.type} on the site that holds it, with the scorer at ${cfg.baseBranch} (${commit.slice(0, 10)}), job ${id}: waiting for it to end`
     )
-  const job = await ended(
-    onyx,
-    id,
-    `a scoring runs on the site that holds the record, on its compute. Does that site offer ${COMPUTE} ([site] slots in its site file)?`
-  )
-  const listed = await filesOf(onyx, id)
-  const out = mkdtempSync(join(tmpdir(), "onyx-score-"))
-  await fetchInto(listed, out)
-  const log = existsSync(join(out, SITE_LOG)) ? readFileSync(join(out, SITE_LOG), "utf8") : ""
-  process.stdout.write(log)
-  if (job.outcome !== "succeeded") {
-    console.error(
-      `the scoring ${job.outcome ?? "ended"} on the site (${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}): an experiment it judged would have failed`
+    if (behind)
+      console.error(
+        `note: this checks the scorer as the remote's ${cfg.baseBranch} has it. Here there are ${behind}: commit and push to check those`
+      )
+    const job = await ended(
+      onyx,
+      id,
+      `a scoring runs on the site that holds the record, on its compute. Does that site offer ${COMPUTE} ([site] slots in its site file)?`
     )
-    return 1
+    const listed = await filesOf(onyx, id)
+    const out = mkdtempSync(join(tmpdir(), "onyx-score-"))
+    await fetchInto(listed, out)
+    const log = existsSync(join(out, SITE_LOG)) ? readFileSync(join(out, SITE_LOG), "utf8") : ""
+    process.stdout.write(log)
+    if (job.outcome !== "succeeded") {
+      console.error(
+        `the scoring ${job.outcome ?? "ended"} on the site (${job.failure ?? "failed"}: ${job.reason ?? "no reason given"}): an experiment it judged would have failed`
+      )
+      return 1
+    }
+    const got = scored(
+      log,
+      cfg.metrics.map((m) => m.key)
+    )
+    if (got.undeclared.length)
+      console.error(`not in the config's metrics, so not kept: ${got.undeclared.join(", ")}`)
+    if (got.missing.length) console.error(`declared but not reported: ${got.missing.join(", ")}`)
+    console.log(`scored on the site: ${JSON.stringify(got.metrics)}`)
+    return Object.keys(got.metrics).length ? 0 : 1
+  } finally {
+    run.close()
   }
-  const got = scored(
-    log,
-    cfg.metrics.map((m) => m.key)
-  )
-  if (got.undeclared.length)
-    console.error(`not in the config's metrics, so not kept: ${got.undeclared.join(", ")}`)
-  if (got.missing.length) console.error(`declared but not reported: ${got.missing.join(", ")}`)
-  console.log(`scored on the site: ${JSON.stringify(got.metrics)}`)
-  return Object.keys(got.metrics).length ? 0 : 1
 }

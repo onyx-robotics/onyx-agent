@@ -152,7 +152,7 @@ await onyx.ingest({
 })
 ```
 
-Writes are applied once however often they're retried. The SDK runs in Bun and in Node 22 or later.
+Writes are applied once however often they're retried. The Onyx TypeScript SDK (`@onyx-robotics/agent/sdk`) works on Node `>=22.13.0` (when `node:sqlite` became unflagged) and Bun `>=1.3.14`. The `onyx research` commands require Bun (they rely on `Bun.spawn`/`Bun.sleep`).
 
 ## The skills
 

@@ -1,9 +1,17 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { client, REKEY_MIN_MS, rekeying, sideClient, sideRun, WORK_SCOPE } from "./platform"
+import {
+  client,
+  REKEY_MIN_MS,
+  rekeying,
+  renewRunKey,
+  sideClient,
+  sideRun,
+  WORK_SCOPE,
+} from "./platform"
 
 const realFetch = globalThis.fetch
 const env = { ...process.env }
@@ -135,4 +143,17 @@ test("the run's client goes on with a key renewed in its file; only the supervis
   ])
   expect((JSON.parse(readFileSync(file, "utf8")) as { token: string }).token).toBe("k1")
   expect(s.calls).toEqual(["cut", "cut", "k1"])
+})
+
+test("concurrent renewRunKey calls write unique temp files atomically with zero collisions or leftover .tmp files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "onyx-key-conc-"))
+  process.env.XDG_STATE_HOME = join(dir, "state")
+  server(() => json(200, { ok: true }))
+  await Promise.all(Array.from({ length: 10 }, () => renewRunKey(dir, "conc-run")))
+  const saved = JSON.parse(readFileSync(join(dir, "run-key.json"), "utf8")) as { token: string }
+  expect(saved.token).toMatch(/^k\d+$/)
+  expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([])
+  expect(
+    readdirSync(join(dir, "state", "onyx", "runs", "conc-run")).filter((f) => f.endsWith(".tmp"))
+  ).toEqual([])
 })

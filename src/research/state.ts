@@ -1,27 +1,47 @@
 /**
- * A run's directory on the user's machine (`<repo>/.onyx-research/<run>/`): the supervisor's state,
- * and a folder per worker that its tool calls write to. Everything the platform needs is on the
- * platform; this is what lets the supervisor pick up where it was after a restart.
+ * A run's directory on the user's machine (`<repo>/.onyx-research/<run>/`): SQLite WAL store
+ * (`state.db`) for the supervisor's state, board, worker queues, experiment results, events and
+ * ghosts, plus folders for logs, worktrees and downloaded experiment files. Legacy `state.json`
+ * directories are migrated into `state.db` automatically on first open.
  */
 import { randomUUID } from "node:crypto"
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-/** a lock older than this was left by a process that died holding it */
-const LOCK_STALE_MS = 30_000
-const LOCK_WAIT_MS = 60_000
+import { ResearchStore, type RunEvent, type RunMetaPatch } from "./store-sqlite"
 
-const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+export { ResearchStore, type RunEvent, type RunMetaPatch } from "./store-sqlite"
+
+export interface TrackRecord {
+  id: string
+  name: string
+  why: string
+  status: string
+  weight: number
+}
+
+export interface HypothesisRecord {
+  id: string
+  title: string
+  track: string
+  task: string
+  priority: number
+  base: string | null
+  at: number
+  /** a measurement hypothesis: it may change how results are measured */
+  measurement?: boolean
+}
+
+export interface Board {
+  tracks: TrackRecord[]
+  hypotheses: HypothesisRecord[]
+}
+
+export interface TurnNote {
+  task: string
+  turn: number
+  text: string
+}
 
 export interface WorkerState {
   /** the worker's id: the var-op's worker_task, its first turn */
@@ -44,6 +64,12 @@ export interface WorkerState {
   worktree: string
   branch: string
   baseCommit: string
+  /** verified remote-reachable ancestor of `baseCommit` (diff base for CAS `props.code`) */
+  originBaseCommit?: string
+  /** remote branch ref from which `originBaseCommit` is reachable (e.g. `main`) */
+  originBaseRef?: string
+  /** optional space ID for scoping CAS patch uploads */
+  spaceId?: string
   /**
    * running: a turn of its session runs in a slot; waiting: on experiments, holding no slot;
    * queued: its experiments have ended and its next turn is a job in line for a slot; done: reported
@@ -113,6 +139,8 @@ export function recordJobs(results: Record<string, ExperimentResult>): string[] 
 
 export interface RunState {
   campaign: string
+  /** optional space ID of the campaign (for space-scoped CAS patch uploads) */
+  spaceId?: string
   /** the supervisor's own agent (its API key's) */
   supervisor: string
   /** cli: the coding agent its session is of (unset: claude, from before a run could choose) */
@@ -135,7 +163,7 @@ export interface RunState {
   /** tasks that ended since the var-op last looked */
   unseen: string[]
   /** what workers said at the end of a turn (mid-hypothesis), since the var-op last looked */
-  turnNotes?: { task: string; turn: number; text: string }[]
+  turnNotes?: TurnNote[]
   /**
    * The runner's journal: every worker's turn it holds (docs/jobs.md, "The runner's protocol"). Kept here
    * so a supervisor that restarts says it still holds them, and carries them on, rather than
@@ -154,10 +182,16 @@ export interface HeldJob {
   report?: Record<string, unknown>
 }
 
+/** Files kept as plain files on disk (secrets read directly by `platform.ts`). */
+const DISK_FILES = new Set(["run-key.json"])
+
 export class RunDir {
+  readonly store: ResearchStore
+
   constructor(readonly dir: string) {
     for (const d of ["", "workers", "inbox", "bin", "checkouts", "worktrees", "logs", "ghosts"])
       mkdirSync(join(dir, d), { recursive: true })
+    this.store = new ResearchStore(dir)
   }
 
   path(...parts: string[]) {
@@ -171,61 +205,132 @@ export class RunDir {
   }
 
   read<T>(file: string): T | null {
-    const p = this.path(file)
-    return existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as T) : null
+    if (DISK_FILES.has(file)) {
+      const p = this.path(file)
+      return existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as T) : null
+    }
+    if (file === "state.json") return this.store.readState() as T | null
+    if (file === "board.json") return this.store.readBoard() as T | null
+    return this.store.getKv<T>(file)
   }
 
-  /**
-   * written whole, then renamed: a reader never sees half a file. Each write has a temp file of
-   * its own, so two writers at once never share one.
-   */
   write(file: string, value: unknown) {
-    const p = this.path(file)
-    const tmp = `${p}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
-    writeFileSync(tmp, JSON.stringify(value, null, 2))
-    renameSync(tmp, p)
+    if (DISK_FILES.has(file)) {
+      const p = this.path(file)
+      const tmp = `${p}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      writeFileSync(tmp, JSON.stringify(value, null, 2))
+      renameSync(tmp, p)
+      return
+    }
+    if (file === "state.json") {
+      this.store.writeState(value as RunState)
+      return
+    }
+    if (file === "board.json") {
+      this.store.writeBoard(value as Board)
+      return
+    }
+    this.store.setKv(file, value)
   }
 
   /**
-   * Read, change and write a file as one step, under a lock on it: the agents' commands run in
-   * processes of their own, often several at once, and each writing back the copy it read would
-   * drop the others' changes. `change` runs with the lock held, so it reads the file as it is now:
-   * do anything slow (an API call) before, never inside it.
+   * Read, modify and write atomically inside a SQLite `BEGIN IMMEDIATE` transaction (zero
+   * lockfiles, zero `Atomics.wait` busy-spin). Any stale legacy `.lock` file left by an older
+   * version is removed cleanly.
    */
   update<T>(file: string, change: (value: T | null) => T): T {
-    const lock = `${this.path(file)}.lock`
-    const until = Date.now() + LOCK_WAIT_MS
-    for (;;) {
-      try {
-        closeSync(openSync(lock, "wx"))
-        break
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e
-        const age = (() => {
-          try {
-            return Date.now() - statSync(lock).mtimeMs
-          } catch {
-            return 0
-          }
-        })()
-        if (age > LOCK_STALE_MS) rmSync(lock, { force: true })
-        else if (Date.now() > until) throw new Error(`${file} is locked (${lock})`)
-        else pause(10)
-      }
-    }
-    try {
+    // Clean up any legacy lockfile left on disk by an earlier process
+    const legacyLock = `${this.path(file)}.lock`
+    if (existsSync(legacyLock)) rmSync(legacyLock, { force: true })
+
+    if (DISK_FILES.has(file)) {
       const value = change(this.read<T>(file))
       this.write(file, value)
       return value
-    } finally {
-      rmSync(lock, { force: true })
     }
+    if (file === "state.json") {
+      return this.store.updateState(
+        change as unknown as (s: RunState | null) => RunState
+      ) as unknown as T
+    }
+    if (file === "board.json") {
+      return this.store.updateBoard(change as unknown as (b: Board | null) => Board) as unknown as T
+    }
+    return this.store.updateKv<T>(file, change)
   }
 
   state(): RunState {
     const s = this.read<RunState>("state.json")
     if (!s) throw new Error(`no run in ${this.dir}: run setup first`)
     return s
+  }
+
+  /** Point-update run-level metadata without rewriting `workers` or `runs` rows. */
+  saveMeta(patch: RunMetaPatch) {
+    this.store.saveMeta(patch)
+  }
+
+  /** Point-update a single worker row. */
+  upsertWorker(w: WorkerState) {
+    this.store.upsertWorker(w)
+  }
+
+  getWorker(task: string): WorkerState | null {
+    return this.store.getWorker(task)
+  }
+
+  listWorkers(phase?: WorkerState["phase"]): WorkerState[] {
+    return this.store.listWorkers(phase)
+  }
+
+  /** Point-update a single experiment result row. */
+  upsertResult(r: ExperimentResult) {
+    this.store.upsertRun(r)
+  }
+
+  getResult(id: string): ExperimentResult | null {
+    return this.store.getRun(id)
+  }
+
+  hasResult(id: string): boolean {
+    return this.store.hasRun(id)
+  }
+
+  listResults(opts?: { task?: string; limit?: number }): ExperimentResult[] {
+    return this.store.listRuns(opts)
+  }
+
+  appendEvent(
+    kind: string,
+    payload: Record<string, unknown>,
+    opts?: { task?: string; entityId?: string; createdAt?: number }
+  ): number {
+    return this.store.appendEvent(kind, payload, opts)
+  }
+
+  recentEvents(limit?: number, kind?: string): RunEvent[] {
+    return this.store.recentEvents(limit, kind)
+  }
+
+  writeGhost(agentId: string, stateText: string) {
+    this.store.writeGhost(agentId, stateText)
+  }
+
+  readGhost(agentId: string): string | null {
+    return this.store.readGhost(agentId)
+  }
+
+  isWorkerFinished(task: string): boolean {
+    if (this.read<{ state?: string }>(`workers/${task}/finished.json`) !== null) return true
+    return existsSync(join(this.dir, "workers", task, "finished.json"))
+  }
+
+  markWorkerFinished(task: string, stateId: string) {
+    this.write(`workers/${task}/finished.json`, { state: stateId, at: Date.now() })
+  }
+
+  close() {
+    this.store.close()
   }
 }
 

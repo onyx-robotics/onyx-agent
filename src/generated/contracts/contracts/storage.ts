@@ -124,3 +124,108 @@ export interface SiteRecord {
   /** when the URLs stop working */
   expiresAt: string
 }
+
+// ---------------------------------------------------------------- CAS blob storage
+
+const hex64 = z.string().regex(/^[0-9a-f]{64}$/, "expected 64 lowercase hex characters")
+const nonnegInt = z.number().int().min(0)
+
+export const CAS_BLOB_KINDS = ["artifact", "patch", "manifest"] as const
+export type CasBlobKind = (typeof CAS_BLOB_KINDS)[number]
+export const CAS_BLOBS_MAX = 500
+
+/** POST /storage/blobs/presign: deduplicate + presign PUTs for content-addressed blobs. */
+export const casBlobPresignInput = z
+  .object({
+    spaceId: z.string().uuid().optional(),
+    job: z.string().uuid().optional(),
+    blobs: z
+      .array(
+        z
+          .object({
+            sha256: hex64,
+            size: nonnegInt,
+            kind: z.enum(CAS_BLOB_KINDS).default("artifact"),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(CAS_BLOBS_MAX),
+  })
+  .strict()
+export type CasBlobPresignInput = z.input<typeof casBlobPresignInput>
+
+export interface CasBlobPresignItem {
+  sha256: string
+  exists: boolean
+  locator: string
+  upload?: { url: string; headers: Record<string, string> }
+}
+
+export interface CasBlobPresignResult {
+  bucket: string | null
+  blobs: CasBlobPresignItem[]
+  expiresAt: string | null
+}
+
+/** POST /storage/blobs/commit: confirm uploaded CAS blobs via S3 HeadObject before marking exists. */
+export const casBlobCommitInput = casBlobPresignInput
+export type CasBlobCommitInput = z.input<typeof casBlobCommitInput>
+
+export interface CasBlobCommitResult {
+  committed: string[]
+  missing: string[]
+}
+
+/** POST /storage/blobs/read: presign GET URLs for existing CAS blobs by SHA-256. */
+export const casBlobReadInput = z
+  .object({
+    sha256s: z.array(hex64).min(1).max(CAS_BLOBS_MAX),
+  })
+  .strict()
+export type CasBlobReadInput = z.input<typeof casBlobReadInput>
+
+export interface CasBlobReadItem {
+  sha256: string
+  url: string
+  locator: string
+}
+
+export interface CasBlobReadResult {
+  blobs: CasBlobReadItem[]
+  expiresAt: string
+}
+
+/** Single-ref artifact manifest format (`_onyx/manifest.json`, ARCHITECTURE.md §3.3). */
+export const casManifestFile = z
+  .object({
+    path: z
+      .string()
+      .min(1)
+      .max(1024)
+      .refine(
+        (p) =>
+          !p.startsWith("/") &&
+          !p.includes("\0") &&
+          !p.includes("\\") &&
+          p.split("/").every((s) => s !== "" && s !== "." && s !== ".."),
+        "a relative path, without . or .. parts"
+      ),
+    sha256: hex64,
+    size: nonnegInt,
+    locator: z.string().min(1),
+  })
+  .strict()
+export type CasManifestFile = z.infer<typeof casManifestFile>
+
+export const CAS_MANIFEST_FILES_MAX = 50_000
+
+export const casManifest = z
+  .object({
+    version: z.literal(1),
+    job: z.string().uuid(),
+    attempt: z.number().int().min(1),
+    files: z.array(casManifestFile).max(CAS_MANIFEST_FILES_MAX),
+  })
+  .strict()
+export type CasManifest = z.infer<typeof casManifest>

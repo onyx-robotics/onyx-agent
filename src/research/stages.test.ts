@@ -177,3 +177,49 @@ test("more records than a job's props hold: the newest are named, and how many o
   )
   expect(JSON.stringify(real!.props).length).toBeLessThan(16 * 1024 - 2048)
 })
+
+test("CAS code patch replaces git branch reference on run jobs and on measurement-hypothesis scorings", () => {
+  const cfg = config([{ type: "arm.sim", site: true, scorer: "python judge.py" }])
+  const code = {
+    repo: cfg.remote,
+    base_commit: "ba5eba5e",
+    patch_sha256: "f".repeat(64),
+    patch_encoding: "gzip" as const,
+    ref: "main",
+  }
+  // Normal experiment: run uses CAS code patch, scoring fetches baseCommit on main
+  const [runJob, scoreJob] = experimentJobs({
+    id: "exp-1",
+    endpoint: cfg.endpoints[0]!,
+    remote: cfg.remote,
+    commit: "c0ffee12",
+    branch: "research/run/w1",
+    code,
+    scorer: "ba5eba5e",
+    timeLimits: {},
+    name: "test cas",
+    props: { kind: "measure" },
+    newId: () => "score-1",
+  })
+  expect(runJob!.props.code).toEqual(code)
+  expect(runJob!.props.git).toBeUndefined()
+  expect(scoreJob!.props.code).toBeUndefined()
+  expect(scoreJob!.props.git).toEqual({ url: cfg.remote, commit: "ba5eba5e", ref: "main" })
+
+  // Measurement hypothesis (`scorer === commit`): scoring ALSO gets the CAS code patch!
+  const [, measScore] = experimentJobs({
+    id: "exp-2",
+    endpoint: cfg.endpoints[0]!,
+    remote: cfg.remote,
+    commit: "c0ffee12",
+    branch: "research/run/w1",
+    code,
+    scorer: "c0ffee12",
+    timeLimits: {},
+    name: "test meas cas",
+    props: { kind: "measure" },
+    newId: () => "score-2",
+  })
+  expect(measScore!.props.code).toEqual(code)
+  expect(measScore!.props.git).toBeUndefined()
+})

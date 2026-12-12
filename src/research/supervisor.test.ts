@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import type { OnyxClient } from "../sdk"
+import { OnyxApiError, OnyxClient, type BatchJobStatus } from "../sdk"
 
 import { researchConfig, type LoadedConfig } from "./config"
+import { git } from "./git"
 import { RunDir, type RunState, type WorkerState } from "./state"
 import {
   backpressure,
@@ -283,5 +284,654 @@ test("files in the org's storage are downloaded, and one whose bytes aren't what
     ])
   } finally {
     server.stop(true)
+  }
+})
+
+test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v1/jobs/status call instead of 400+ calls", async () => {
+  const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-batch-poll-")), "run"))
+  const cfg = {
+    ...researchConfig.parse({
+      name: "batch-poll",
+      goal: "g",
+      remote: "/nowhere",
+      editable: ["src"],
+      metrics: [{ key: "t.score", better: "higher" }],
+      endpoints: [{ type: "t.bench", label: "l", guide: "g.md", driver: "true", scorer: "true" }],
+    }),
+    root: run.dir,
+    path: join(run.dir, "research.json"),
+  } satisfies LoadedConfig
+
+  const pendingIds = Array.from(
+    { length: 100 },
+    (_, i) => `01a20000-0000-7000-8000-${String(i).padStart(12, "0")}`
+  )
+  const scoringMap: Record<string, string> = {}
+  const gateMap: Record<string, { run: string; on: string }> = {}
+  for (let i = 0; i < 100; i++) {
+    scoringMap[pendingIds[i]!] = `01a20001-0000-7000-8000-${String(i).padStart(12, "0")}`
+  }
+  const gateRunId = "01a20002-0000-7000-8000-000000000000"
+  gateMap[pendingIds[0]!] = { run: gateRunId, on: "t.sim" }
+
+  run.write("state.json", {
+    campaign: "c",
+    supervisor: "s",
+    base: { agent: "b", session: "x" },
+    varop: { agent: "v", session: null, lastWake: 0, wakes: 1 },
+    startedAt: 1,
+    deadline: Date.now() + 60_000,
+    workers: {
+      w1: {
+        task: "w1",
+        attempt: 1,
+        hypothesis: "h1",
+        agent: "a1",
+        session: "s1",
+        worktree: "/tmp/w1",
+        branch: "b1",
+        baseCommit: "c0ffee",
+        phase: "waiting",
+        pending: pendingIds,
+        experiments: [],
+        nudges: 0,
+      },
+    },
+    results: {},
+    unseen: [],
+  } satisfies RunState)
+  run.write("workers/w1/pending.json", pendingIds)
+  run.write("workers/w1/scorings.json", scoringMap)
+  run.write("workers/w1/gates.json", gateMap)
+
+  const httpCalls: { method: string; path: string }[] = []
+  let endedFirst = false
+  const fakeFetch = (async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname.replace(/^\/api\/v1/, "")
+    const method = init.method ?? "GET"
+    httpCalls.push({ method, path })
+    if (method === "POST" && path === "/jobs/status") {
+      const body = JSON.parse(init.body as string) as { ids: string[] }
+      const jobs: BatchJobStatus[] = body.ids.map((id): BatchJobStatus => {
+        if (endedFirst && id === pendingIds[0]) {
+          return {
+            id,
+            status: "ended",
+            attempt: 1,
+            outcome: "succeeded",
+            failure: null,
+            reason: null,
+            unitId: null,
+            startedAt: null,
+            endedAt: null,
+            folded: true,
+            metrics: {},
+            manifestLocator: null,
+            refs: [],
+          }
+        }
+        if (endedFirst && id === scoringMap[pendingIds[0]!]) {
+          return {
+            id,
+            status: "ended",
+            attempt: 1,
+            outcome: "succeeded",
+            failure: null,
+            reason: null,
+            unitId: null,
+            startedAt: null,
+            endedAt: null,
+            folded: true,
+            metrics: { "t.score": 42.5 },
+            manifestLocator: null,
+            refs: [],
+          }
+        }
+        if (endedFirst && id === gateRunId) {
+          return {
+            id,
+            status: "ended",
+            attempt: 1,
+            outcome: "succeeded",
+            failure: null,
+            reason: null,
+            unitId: null,
+            startedAt: null,
+            endedAt: null,
+            folded: true,
+            metrics: {},
+            manifestLocator: null,
+            refs: [],
+          }
+        }
+        return {
+          id,
+          status: "running",
+          attempt: 1,
+          outcome: null,
+          failure: null,
+          reason: null,
+          unitId: null,
+          startedAt: null,
+          endedAt: null,
+          folded: false,
+          metrics: {},
+          manifestLocator: null,
+          refs: [],
+        }
+      })
+      return Response.json({ jobs })
+    }
+    if (method === "GET" && path === `/entities/${pendingIds[0]}`) {
+      return Response.json({
+        props: {
+          endpoint: "t.bench",
+          git_sha: "c0ffee1234",
+          kind: "measure",
+          gate_run: gateRunId,
+          gate_on: "t.sim",
+        },
+      })
+    }
+    if (method === "GET" && path.endsWith("/files")) {
+      return Response.json({ site: null, dir: null, files: [] })
+    }
+    return new Response("unexpected call: " + method + " " + path, { status: 500 })
+  }) as unknown as typeof fetch
+
+  const onyx = new OnyxClient({ baseUrl: "http://x", token: "k", fetch: fakeFetch })
+  const sup = new Supervisor(cfg, run, { onyx })
+
+  // Sweep 1: all 100 pending experiments still running -> EXACTLY 1 POST /jobs/status call!
+  await sup.pollSiteOnce()
+  expect(httpCalls).toEqual([{ method: "POST", path: "/jobs/status" }])
+
+  // Sweep 2: experiment 0 + its scoring + its gate run end -> resolved using batch status
+  // with ZERO getJob calls and ZERO getEntity calls for scoring or gate run!
+  httpCalls.length = 0
+  endedFirst = true
+  await sup.pollSiteOnce()
+  expect(httpCalls.filter((c) => c.path === "/jobs/status")).toHaveLength(1)
+  expect(
+    httpCalls.filter(
+      (c) => c.path.startsWith("/jobs/") && c.method === "GET" && !c.path.endsWith("/files")
+    )
+  ).toHaveLength(0)
+  // Only ONE getEntity (for the finished experiment's props); zero for scoringId or gateRunId!
+  expect(httpCalls.filter((c) => c.path.startsWith("/entities/"))).toEqual([
+    { method: "GET", path: `/entities/${pendingIds[0]}` },
+  ])
+  const saved = run.getResult(pendingIds[0]!)
+  expect(saved).toMatchObject({
+    id: pendingIds[0],
+    outcome: "succeeded",
+    metrics: { "t.score": 42.5 },
+    sim: { on: "t.sim", outcome: "succeeded", metrics: {} },
+  })
+  run.close()
+})
+
+test("batch siteLoop gracefully falls back to per-job polling when an older server returns 404", async () => {
+  let batchCalls = 0
+  let getJobCalls = 0
+  const { sup } = runWithExperimentsOut(undefined, {
+    jobsStatus: async () => {
+      batchCalls++
+      throw new OnyxApiError(404, { error: { code: "not_found", message: "Not found" } })
+    },
+    getJob: async () => {
+      getJobCalls++
+      return { attempt: 1, state: "running", outcome: null, failure: null, reason: null }
+    },
+  })
+  // First sweep hits 404 on /jobs/status and falls back immediately to getJob
+  await sup.pollSiteOnce()
+  expect(batchCalls).toBe(1)
+  expect(getJobCalls).toBe(1)
+  // Second sweep skips /jobs/status and uses per-job polling directly
+  await sup.pollSiteOnce()
+  expect(batchCalls).toBe(1)
+  expect(getJobCalls).toBe(2)
+})
+
+test("Supervisor caches OnyxClient across accesses and invalidates on key renewal", () => {
+  const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-client-cache-")), "run"))
+  try {
+    run.write("run-key.json", {
+      url: "https://app.example",
+      token: "k-initial",
+      expiresAt: Date.now() + 60_000,
+      agentId: "a",
+    })
+    run.write("state.json", {
+      campaign: "c",
+      supervisor: "s",
+      base: { agent: "b", session: "x" },
+      varop: { agent: "v", session: null, lastWake: 0, wakes: 0 },
+      startedAt: 1,
+      deadline: 9999,
+      workers: {},
+      results: {},
+      unseen: [],
+    } satisfies RunState)
+    const cfg = {
+      ...researchConfig.parse({
+        name: "cache-test",
+        goal: "g",
+        remote: "/nowhere",
+        editable: ["src"],
+        metrics: [{ key: "t.score", better: "higher" }],
+        endpoints: [{ type: "t.bench", label: "l", guide: "g.md", driver: "true" }],
+      }),
+      root: run.dir,
+      path: join(run.dir, "research.json"),
+    } satisfies LoadedConfig
+    const sup = new Supervisor(cfg, run)
+    const first = sup["onyx"]
+    const second = sup["onyx"]
+    expect(first).toBe(second)
+    sup["invalidateClients"]()
+    const third = sup["onyx"]
+    expect(third).not.toBe(first)
+  } finally {
+    run.close()
+  }
+})
+
+test("hierarchical planner guards portfolio wakes with planningTracks.size===0, keeps v.idle=false while per-track planning is active, and restores trackSeen/trackNotes on non-ok wakes", async () => {
+  const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-planner-guard-")), "run"))
+  try {
+    const cfg = {
+      ...researchConfig.parse({
+        name: "plan-guard",
+        goal: "g",
+        remote: "/nowhere",
+        editable: ["src"],
+        workers: 2,
+        metrics: [{ key: "t.score", better: "higher" }],
+        endpoints: [{ type: "t.bench", label: "l", guide: "g.md", driver: "true" }],
+      }),
+      root: run.dir,
+      path: join(run.dir, "research.json"),
+    } satisfies LoadedConfig
+
+    run.write("board.json", {
+      tracks: [
+        { id: "tr-1", name: "Track 1", why: "w", status: "exploring", weight: 1 },
+        { id: "tr-2", name: "Track 2", why: "w", status: "exploring", weight: 1 },
+      ],
+      hypotheses: [
+        { id: "h-1", title: "H1", track: "tr-1", task: "task-1", priority: 1, base: null, at: 1 },
+      ],
+    })
+    run.write("state.json", {
+      campaign: "c",
+      supervisor: "s",
+      base: { agent: "b", session: "base-sess" },
+      varop: { agent: "v", session: null, lastWake: Date.now(), wakes: 1 },
+      startedAt: 1,
+      deadline: Date.now() + 60_000,
+      workers: {
+        "task-1": {
+          task: "task-1",
+          attempt: 1,
+          hypothesis: "h-1",
+          agent: "a-1",
+          session: "s-1",
+          worktree: "/tmp/w1",
+          branch: "b1",
+          baseCommit: "c0ffee",
+          phase: "done",
+          pending: [],
+          experiments: [],
+          nudges: 0,
+          ended: { outcome: "succeeded" },
+        },
+      },
+      results: {},
+      unseen: ["task-1"],
+      turnNotes: [{ task: "task-1", turn: 1, text: "found something" }],
+    } satisfies RunState)
+
+    const agentCalls: { log: string }[] = []
+    let nextOk = false
+    const fakeAgent = async (a: { log: string }) => {
+      agentCalls.push({ log: a.log })
+      return {
+        session: "sess-x",
+        text: nextOk ? "ok" : "transient CLI error",
+        ok: nextOk,
+        aborted: false,
+        denied: [],
+      }
+    }
+
+    const sup = new Supervisor(cfg, run, {
+      onyx: {
+        runnerSync: async () => ({
+          assign: [],
+          cancel: [],
+          stale: [],
+          rejected: [],
+          nextInMs: 1000,
+        }),
+        cancelJobs: async () => ({ jobs: [] }),
+      } as unknown as OnyxClient,
+      runAgent: fakeAgent as unknown as typeof import("./agents").runAgent,
+    })
+
+    // 1. Portfolio wake MUST NOT run while a track planner is active (`planningTracks.size > 0`)
+    sup["planningTracks"].add("tr-2")
+    writeFileSync(run.path("inbox", "steer.md"), "adjust weights")
+    sup["planTick"](Date.now())
+    expect(sup["varopBusy"]).toBe(false)
+    expect(agentCalls).toHaveLength(0)
+
+    // Once track planner finishes (`planningTracks.size === 0`), portfolio wake runs and does NOT set v.idle = true
+    sup["planningTracks"].delete("tr-2")
+    nextOk = true
+    sup["planTick"](Date.now())
+    expect(sup["varopBusy"]).toBe(true)
+    await Promise.allSettled([...sup["inflight"]])
+    expect(sup["varopBusy"]).toBe(false)
+    // Even though portfolio wake proposed 0 new hypotheses, active tracks keep `v.idle = false`!
+    expect(sup["state"].varop.idle).toBe(false)
+
+    // 2. Non-ok `wakeTrackPlanner` result (NOT aborted!) MUST restore `trackSeen` and `trackNotes`
+    sup["state"].unseen = ["task-1"]
+    sup["state"].turnNotes = [{ task: "task-1", turn: 2, text: "mid-turn insight" }]
+    sup["save"]()
+    nextOk = false
+    sup["planTick"](Date.now())
+    await Promise.allSettled([...sup["inflight"]])
+    expect(sup["state"].unseen).toContain("task-1")
+    expect(sup["state"].turnNotes).toEqual([{ task: "task-1", turn: 2, text: "mid-turn insight" }])
+
+    // 3. Supervisor.finish() closes the SQLite RunDir cleanly
+    await sup["finish"]()
+    expect(run.store.isClosed()).toBe(true)
+  } finally {
+    run.close()
+  }
+})
+
+test("scoringFromBatchOrApi preserves time_limit_s instead of hardcoding limitS: 0", async () => {
+  const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-scoring-limit-")), "run"))
+  try {
+    const cfg = {
+      ...researchConfig.parse({
+        name: "limit-preserve",
+        goal: "g",
+        remote: "/nowhere",
+        editable: ["src"],
+        metrics: [{ key: "t.score", better: "higher" }],
+        endpoints: [
+          {
+            type: "t.bench",
+            label: "l",
+            guide: "g.md",
+            driver: "true",
+            scorer: "true",
+            timeoutS: 2400,
+          },
+        ],
+      }),
+      root: run.dir,
+      path: join(run.dir, "research.json"),
+    } satisfies LoadedConfig
+
+    run.write("state.json", {
+      campaign: "c",
+      supervisor: "s",
+      base: { agent: "b", session: "x" },
+      varop: { agent: "v", session: null, lastWake: 0, wakes: 1 },
+      startedAt: 1,
+      deadline: Date.now() + 60_000,
+      workers: {},
+      results: {},
+      unseen: [],
+    } satisfies RunState)
+
+    let entityCalls = 0
+    const sup = new Supervisor(cfg, run, {
+      onyx: {
+        getEntity: async () => {
+          entityCalls++
+          return { props: { time_limit_s: 3600 } }
+        },
+      } as unknown as OnyxClient,
+    })
+
+    const runningBatch = new Map<string, BatchJobStatus>([
+      [
+        "score-running",
+        {
+          id: "score-running",
+          status: "running",
+          attempt: 1,
+          outcome: null,
+          failure: null,
+          reason: null,
+          unitId: null,
+          startedAt: null,
+          endedAt: null,
+          folded: false,
+          metrics: {},
+          manifestLocator: null,
+          refs: [],
+        },
+      ],
+    ])
+    // Running scoring fetches time_limit_s once from entity and caches it
+    const first = await sup["scoringFromBatchOrApi"]("score-running", runningBatch, {
+      endpoint: "t.bench",
+    })
+    expect(first.ended).toBe(false)
+    expect(first.limitS).toBe(3600)
+    expect(entityCalls).toBe(1)
+
+    // Second poll reuses cached limitS without an extra getEntity call
+    const second = await sup["scoringFromBatchOrApi"]("score-running", runningBatch, {
+      endpoint: "t.bench",
+    })
+    expect(second.limitS).toBe(3600)
+    expect(entityCalls).toBe(1)
+
+    // Already-ended scoring uses endpoint timeLimits locally with ZERO getEntity calls
+    const endedBatch = new Map<string, BatchJobStatus>([
+      [
+        "score-ended",
+        {
+          id: "score-ended",
+          status: "ended",
+          attempt: 1,
+          outcome: "succeeded",
+          failure: null,
+          reason: null,
+          unitId: null,
+          startedAt: null,
+          endedAt: null,
+          folded: true,
+          metrics: { "t.score": 9.5 },
+          manifestLocator: null,
+          refs: [],
+        },
+      ],
+    ])
+    const ended = await sup["scoringFromBatchOrApi"]("score-ended", endedBatch, {
+      endpoint: "t.bench",
+    })
+    expect(ended.ended).toBe(true)
+    expect(ended.limitS).toBe(2400)
+    expect(entityCalls).toBe(1)
+  } finally {
+    run.close()
+  }
+})
+
+test("startWorker fails cleanly with explicit error/event when stacked base_commit cannot be resolved (never falls back to baseBranch)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "onyx-missing-base-"))
+  const src = join(root, "src")
+  const remote = join(root, "remote.git")
+  mkdirSync(src)
+  git(src, "init", "--quiet", "-b", "main")
+  writeFileSync(join(src, "solver.py"), "x = 1\n")
+  git(src, "add", "-A")
+  git(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "base")
+  git(root, "clone", "--quiet", "--bare", src, remote)
+
+  const run = new RunDir(join(root, "run"))
+  try {
+    const cfg = {
+      ...researchConfig.parse({
+        name: "missing-base",
+        goal: "g",
+        remote,
+        baseBranch: "main",
+        editable: ["solver.py"],
+        metrics: [{ key: "t.score", better: "higher" }],
+        endpoints: [{ type: "t.bench", label: "l", guide: "g.md", driver: "true" }],
+      }),
+      root,
+      path: join(root, "onyx", "research.json"),
+    } satisfies LoadedConfig
+
+    run.write("state.json", {
+      campaign: "c",
+      supervisor: "s",
+      base: { agent: "b", session: "base-sess" },
+      varop: { agent: "v", session: null, lastWake: 0, wakes: 1 },
+      startedAt: 1,
+      deadline: Date.now() + 60_000,
+      workers: {},
+      results: {},
+      unseen: [],
+    } satisfies RunState)
+
+    let agentCalled = false
+    const missingSha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    const sup = new Supervisor(cfg, run, {
+      onyx: {
+        getEntity: async () => ({ name: "Stacked hypothesis", summary: "depends on missing base" }),
+        resolve: async () => ({ id: "agent-1" }),
+        ingest: async () => ({}),
+        setStatus: async () => ({}),
+        listGates: async () => ({ gates: [] }),
+      } as unknown as OnyxClient,
+      runAgent: (async () => {
+        agentCalled = true
+        return { session: "s", text: "ok", ok: true, aborted: false, denied: [] }
+      }) as unknown as typeof import("./agents").runAgent,
+    })
+
+    const taskId = "01a20000-0000-7000-8000-00000000ba5e"
+    sup["hold"](taskId, { attempt: 1, unit: "worker-1" })
+    sup["slots"].set("worker-1", taskId)
+
+    await expect(
+      sup["startWorker"]({
+        id: taskId,
+        type: "worker_task",
+        unit: "worker-1",
+        units: 1,
+        attempt: 1,
+        retries: 0,
+        name: "stacked task",
+        summary: "why",
+        props: { hypothesis: "hyp-stacked", base_commit: missingSha },
+        links: [],
+      })
+    ).rejects.toThrow(missingSha)
+
+    expect(agentCalled).toBe(false)
+    expect(sup["state"].workers[taskId]).toBeUndefined()
+    expect(sup["slots"].has("worker-1")).toBe(false)
+    const events = run.recentEvents(10, "worker_failed")
+    expect(events).toHaveLength(1)
+    expect(events[0]!.task).toBe(taskId)
+    expect(events[0]!.payload.requestedBase).toBe(missingSha)
+    const endedReport = sup["outbox"].find((r) => r.id === taskId && r.state === "ended")
+    expect(endedReport).toBeDefined()
+    expect(endedReport!.outcome).toBe("failed")
+    expect(String(endedReport!.reason)).toContain(missingSha)
+  } finally {
+    run.close()
+  }
+})
+
+test("wakeVarop preserves unseen, turnNotes, and inbox messages on non-abort failure and thrown errors", async () => {
+  const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-varop-preserve-")), "run"))
+  try {
+    const cfg = {
+      ...researchConfig.parse({
+        name: "varop-preserve",
+        goal: "g",
+        remote: "/nowhere",
+        editable: ["src"],
+        metrics: [{ key: "t.score", better: "higher" }],
+        endpoints: [{ type: "t.bench", label: "l", guide: "g.md", driver: "true" }],
+      }),
+      root: run.dir,
+      path: join(run.dir, "research.json"),
+    } satisfies LoadedConfig
+
+    run.write("board.json", { tracks: [], hypotheses: [] })
+    run.write("state.json", {
+      campaign: "c",
+      supervisor: "s",
+      base: { agent: "b", session: "base-sess" },
+      varop: { agent: "v", session: null, lastWake: 0, wakes: 1 },
+      startedAt: 1,
+      deadline: Date.now() + 60_000,
+      workers: {},
+      results: {},
+      unseen: ["task-1"],
+      turnNotes: [{ task: "task-1", turn: 1, text: "keep this note" }],
+    } satisfies RunState)
+    writeFileSync(run.path("inbox", "steer-1.md"), "try quantization")
+
+    let mode: "fail" | "throw" = "fail"
+    const sup = new Supervisor(cfg, run, {
+      onyx: {
+        runnerSync: async () => ({
+          assign: [],
+          cancel: [],
+          stale: [],
+          rejected: [],
+          nextInMs: 1000,
+        }),
+        cancelJobs: async () => ({ jobs: [] }),
+      } as unknown as OnyxClient,
+      runAgent: (async () => {
+        if (mode === "throw") throw new Error("spawn ENOENT")
+        return {
+          session: null,
+          text: "transient API error",
+          ok: false,
+          aborted: false,
+          denied: [],
+        }
+      }) as unknown as typeof import("./agents").runAgent,
+    })
+
+    // 1. Non-abort failure (`ok: false, aborted: false`) preserves unseen, turnNotes, and inbox
+    await sup["wakeVarop"](["steer-1.md"])
+    expect(sup["state"].unseen).toEqual(["task-1"])
+    expect(sup["state"].turnNotes).toEqual([{ task: "task-1", turn: 1, text: "keep this note" }])
+    expect(existsSync(run.path("inbox", "steer-1.md"))).toBe(true)
+    expect(readFileSync(run.path("inbox", "steer-1.md"), "utf8")).toBe("try quantization")
+    expect(sup["state"].varop.idle).not.toBe(true)
+    expect(run.state().unseen).toEqual(["task-1"])
+
+    // 2. Thrown exception from runAgent ALSO preserves unseen, turnNotes, and inbox
+    mode = "throw"
+    await expect(sup["wakeVarop"](["steer-1.md"])).rejects.toThrow("spawn ENOENT")
+    expect(sup["state"].unseen).toEqual(["task-1"])
+    expect(sup["state"].turnNotes).toEqual([{ task: "task-1", turn: 1, text: "keep this note" }])
+    expect(existsSync(run.path("inbox", "steer-1.md"))).toBe(true)
+    expect(readFileSync(run.path("inbox", "steer-1.md"), "utf8")).toBe("try quantization")
+    expect(run.state().unseen).toEqual(["task-1"])
+  } finally {
+    run.close()
   }
 })

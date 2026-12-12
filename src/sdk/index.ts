@@ -19,19 +19,32 @@
  * The token is an API key (`onyx_sk_…`: an AI agent) or a member's personal token (`onyx_pat_…`:
  * that member). Records in order, from a file say, go through `stream()` (stream.ts).
  */
-import type {
-  ExtendRegistryInput,
-  FileUploadQuery,
-  JobSubmit,
-  JobFiles,
-  KgRelated,
-  KgRelatedInput,
-  RunKeysRun,
-  RunnerSyncInput,
-  RunnerSyncResult,
-  SubmitJobsResult,
-  UnitGate,
-  UploadedFile,
+import {
+  BATCH_JOB_STATUS_MAX,
+  CAS_BLOBS_MAX,
+  type BatchJobRef,
+  type BatchJobStatus,
+  type BatchJobStatusResult,
+  type CasBlobCommitInput,
+  type CasBlobCommitResult,
+  type CasBlobKind,
+  type CasBlobPresignInput,
+  type CasBlobPresignItem,
+  type CasBlobPresignResult,
+  type CasBlobReadItem,
+  type CasBlobReadResult,
+  type ExtendRegistryInput,
+  type FileUploadQuery,
+  type JobSubmit,
+  type JobFiles,
+  type KgRelated,
+  type KgRelatedInput,
+  type RunKeysRun,
+  type RunnerSyncInput,
+  type RunnerSyncResult,
+  type SubmitJobsResult,
+  type UnitGate,
+  type UploadedFile,
 } from "../generated/contracts/contracts"
 import type {
   IngestBatch,
@@ -72,6 +85,17 @@ export {
 } from "./stream"
 
 export type {
+  BatchJobRef,
+  BatchJobStatus,
+  BatchJobStatusResult,
+  CasBlobCommitInput,
+  CasBlobCommitResult,
+  CasBlobKind,
+  CasBlobPresignInput,
+  CasBlobPresignItem,
+  CasBlobPresignResult,
+  CasBlobReadItem,
+  CasBlobReadResult,
   JobSubmit,
   KgRelated,
   KgRelatedInput,
@@ -130,6 +154,34 @@ export interface OnyxClientOptions {
 
 const isMetricOptions = (x: object): x is MetricOptions =>
   !("id" in x) && !("ref" in x) && !("source" in x)
+
+/** Max jobs accepted per `POST /api/v1/jobs` or `POST /api/v1/jobs/cancel` request. */
+export const JOB_BATCH_MAX = 1000
+
+/** Upper bound (ms) honored for an HTTP `Retry-After` header to guard against skewed clocks. */
+export const RETRY_AFTER_MAX_MS = 60_000
+
+/**
+ * Parse an RFC 9110 `Retry-After` header (delta-seconds or HTTP-date) into milliseconds.
+ * Never returns `NaN` or negative values, preventing `0 ms` retry storms on HTTP-date headers.
+ */
+export function parseRetryAfterMs(header: string | null | undefined, now = Date.now()): number {
+  if (!header) return 0
+  const trimmed = header.trim()
+  if (!trimmed) return 0
+  const seconds = Number(trimmed)
+  if (Number.isFinite(seconds)) {
+    if (seconds <= 0) return 0
+    return Math.min(RETRY_AFTER_MAX_MS, Math.round(seconds * 1000))
+  }
+  const timestamp = Date.parse(trimmed)
+  if (Number.isFinite(timestamp)) {
+    const delta = timestamp - now
+    if (delta <= 0) return 0
+    return Math.min(RETRY_AFTER_MAX_MS, delta)
+  }
+  return 0
+}
 
 export class OnyxClient {
   private readonly baseUrl: string
@@ -208,7 +260,7 @@ export class OnyxClient {
         throw (
           err ?? new OnyxNetworkError(`${this.baseUrl}/api/v1${path}`, networkError, this.timeoutMs)
         )
-      const retryAfter = Number(res?.headers.get("retry-after") ?? 0) * 1000
+      const retryAfter = parseRetryAfterMs(res?.headers.get("retry-after"))
       await this.sleep(
         Math.max(retryAfter, Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random() / 2))
       )
@@ -326,11 +378,17 @@ export class OnyxClient {
 
   // ---------------------------------------------------------------- jobs (docs/jobs.md)
 
-  /** Queue jobs, in one request (at most 1000). Each gets an id here: the same id is the same job. */
-  submitJobs(jobs: JobSubmit[]) {
-    return this.request<SubmitJobsResult>("POST", "/jobs", {
-      jobs: jobs.map((j) => ({ id: uuidv7(), ...j })),
-    })
+  /** Queue jobs, chunking at 1,000 per request. Each gets an id here: the same id is the same job. */
+  async submitJobs(jobs: JobSubmit[]): Promise<SubmitJobsResult> {
+    if (!jobs.length) return { jobs: [] }
+    const all: SubmitJobsResult["jobs"] = []
+    for (let i = 0; i < jobs.length; i += JOB_BATCH_MAX) {
+      const res = await this.request<SubmitJobsResult>("POST", "/jobs", {
+        jobs: jobs.slice(i, i + JOB_BATCH_MAX).map((j) => ({ id: uuidv7(), ...j })),
+      })
+      if (Array.isArray(res?.jobs)) all.push(...res.jobs)
+    }
+    return { jobs: all }
   }
 
   /**
@@ -367,6 +425,93 @@ export class OnyxClient {
   }
 
   /**
+   * Batch status lookup for up to 500 job IDs per request (`POST /api/v1/jobs/status`), returning
+   * live state, outcome, metrics, manifest locator, and refs in a single DB read per chunk.
+   */
+  async jobsStatus(ids: string[]): Promise<BatchJobStatusResult> {
+    const unique = [...new Set(ids)]
+    if (!unique.length) return { jobs: [] }
+    const jobs: BatchJobStatus[] = []
+    for (let i = 0; i < unique.length; i += BATCH_JOB_STATUS_MAX) {
+      const res = await this.request<BatchJobStatusResult>("POST", "/jobs/status", {
+        ids: unique.slice(i, i + BATCH_JOB_STATUS_MAX),
+      })
+      jobs.push(...res.jobs)
+    }
+    return { jobs }
+  }
+
+  /** Alias for `jobsStatus`. */
+  batchJobStatus(ids: string[]): Promise<BatchJobStatusResult> {
+    return this.jobsStatus(ids)
+  }
+
+  /**
+   * Deduplicate and presign PUT URLs for content-addressed blobs (`POST /api/v1/storage/blobs/presign`).
+   * Returns `bucket: null` when org storage is disabled.
+   */
+  async presignCasBlobs(
+    blobs: CasBlobPresignInput["blobs"],
+    opts: { spaceId?: string; job?: string } = {}
+  ): Promise<CasBlobPresignResult> {
+    if (!blobs.length) return { bucket: null, blobs: [], expiresAt: null }
+    let bucket: string | null = null
+    let expiresAt: string | null = null
+    const all: CasBlobPresignItem[] = []
+    for (let i = 0; i < blobs.length; i += CAS_BLOBS_MAX) {
+      const res = await this.request<CasBlobPresignResult>("POST", "/storage/blobs/presign", {
+        ...(opts.spaceId ? { spaceId: opts.spaceId } : {}),
+        ...(opts.job ? { job: opts.job } : {}),
+        blobs: blobs.slice(i, i + CAS_BLOBS_MAX),
+      })
+      bucket = res.bucket
+      expiresAt = res.expiresAt
+      all.push(...res.blobs)
+      if (res.bucket === null) break
+    }
+    return { bucket, blobs: all, expiresAt }
+  }
+
+  /**
+   * Confirm uploaded content-addressed blobs via server-side S3 `HeadObject` verification
+   * (`POST /api/v1/storage/blobs/commit`), marking them committed for future deduplication.
+   */
+  async commitCasBlobs(
+    blobs: CasBlobCommitInput["blobs"],
+    opts: { spaceId?: string; job?: string } = {}
+  ): Promise<CasBlobCommitResult> {
+    if (!blobs.length) return { committed: [], missing: [] }
+    const committed: string[] = []
+    const missing: string[] = []
+    for (let i = 0; i < blobs.length; i += CAS_BLOBS_MAX) {
+      const res = await this.request<CasBlobCommitResult>("POST", "/storage/blobs/commit", {
+        ...(opts.spaceId ? { spaceId: opts.spaceId } : {}),
+        ...(opts.job ? { job: opts.job } : {}),
+        blobs: blobs.slice(i, i + CAS_BLOBS_MAX),
+      })
+      if (Array.isArray(res?.committed)) committed.push(...res.committed)
+      if (Array.isArray(res?.missing)) missing.push(...res.missing)
+    }
+    return { committed, missing }
+  }
+
+  /** Presign GET URLs for existing content-addressed blobs by SHA-256 (`POST /api/v1/storage/blobs/read`). */
+  async readCasBlobs(sha256s: string[]): Promise<CasBlobReadResult> {
+    const unique = [...new Set(sha256s)]
+    if (!unique.length) return { blobs: [], expiresAt: "" }
+    const all: CasBlobReadItem[] = []
+    let expiresAt = ""
+    for (let i = 0; i < unique.length; i += CAS_BLOBS_MAX) {
+      const res = await this.request<CasBlobReadResult>("POST", "/storage/blobs/read", {
+        sha256s: unique.slice(i, i + CAS_BLOBS_MAX),
+      })
+      expiresAt = res.expiresAt
+      all.push(...res.blobs)
+    }
+    return { blobs: all, expiresAt }
+  }
+
+  /**
    * A job's files, on the site that ran it: the folder on the site's own machine that holds them
    * (`dir`, as the site said), and each file with a link to download it (good for minutes) when
    * the site has a file server.
@@ -375,11 +520,26 @@ export class OnyxClient {
     return this.request<JobFiles>("GET", `/jobs/${id}/files`)
   }
 
-  cancelJobs(ids: string[], reason?: string) {
-    return this.request<{ jobs: { id: string; state: string }[] }>("POST", "/jobs/cancel", {
-      ids,
-      reason,
-    })
+  /** Cancel queued or running jobs, chunking at 1,000 IDs per request. */
+  async cancelJobs(
+    ids: string[],
+    reason?: string
+  ): Promise<{ jobs: { id: string; state: string }[] }> {
+    const unique = [...new Set(ids)]
+    if (!unique.length) return { jobs: [] }
+    const all: { id: string; state: string }[] = []
+    for (let i = 0; i < unique.length; i += JOB_BATCH_MAX) {
+      const res = await this.request<{ jobs: { id: string; state: string }[] }>(
+        "POST",
+        "/jobs/cancel",
+        {
+          ids: unique.slice(i, i + JOB_BATCH_MAX),
+          reason,
+        }
+      )
+      if (Array.isArray(res?.jobs)) all.push(...res.jobs)
+    }
+    return { jobs: all }
   }
 
   /** While they wait: a priority (higher first), or ahead of everything waiting for their unit type. */

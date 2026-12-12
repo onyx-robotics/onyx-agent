@@ -4,10 +4,8 @@
  */
 import { z } from "zod"
 
-import { GRAPH_ITEMS, GRAPH_ITEMS_MAX } from "../view/graph"
 import { BIG_DIM, nodeRef, viewSpec, viewWhere } from "../view/spec"
-import { TREE_LEVEL_MAX, TREE_MIN_RUNS, TREE_SPLITS_MAX } from "../view/tree-graph"
-import { plotPick, plotScope } from "./plots"
+import { plotPick } from "./plots"
 
 const uuid = z.string().uuid()
 
@@ -118,30 +116,61 @@ export const siteRunsQuery = z.strictObject({
 export type SiteRunsQueryInput = z.input<typeof siteRunsQuery>
 
 /**
- * A series' graph as a tree (docs/tree-design.md): its runs counted at every path of its splits
- * (`compileTreeGraph`: its counts' spec, its total lane and a group per split, in order).
+ * Sites Semantic Zoom Level 0 (`GET /views/sites/fleet`): compact fleet snapshot + 1-min
+ * `unit_busy_minute` utilization bins + queue aggregates + recent done.
  */
-export const treeGraphQuery = z.strictObject({
-  spec: viewSpec,
-  total: z.string().min(1),
-  levels: z.array(z.string().min(1)).min(1).max(TREE_SPLITS_MAX),
-  /** a path's fewest runs to be counted apart (fewer: its parent's other) */
-  min: z.number().int().min(1).max(1000).default(TREE_MIN_RUNS),
+export const sitesFleetQuery = z.object({
+  minutes: z.coerce.number().int().min(1).max(1440).default(60),
+  since: z.string().max(128).optional(),
 })
-export type TreeGraphQueryInput = z.input<typeof treeGraphQuery>
+export type SitesFleetQueryInput = { minutes?: number; since?: string }
 
-/** What's in flight at each node of a tree, and what's known of the values its paths name. */
-export const treeGraphQueueQuery = z.strictObject({
-  /** its queue's spec (`compileTreeGraph`), its total lane and a group per split */
-  spec: viewSpec,
-  total: z.string().min(1),
-  levels: z.array(z.string().min(1)).min(1).max(TREE_SPLITS_MAX),
-  /** the values its paths name (entity ids): whether each is closed, and since when */
-  values: z.array(z.guid()).max(TREE_LEVEL_MAX).default([]),
-  /** how many of each one's in flight to name */
-  head: z.number().int().min(1).max(20).default(5),
+/**
+ * Sites Semantic Zoom zoomed/open cards (`POST /views/sites/jobs`): filtered slice of live jobs
+ * directly from `onyx.job`.
+ */
+export const SITES_ACTIVE_STATES = ["queued", "assigned", "running"] as const
+export const sitesActiveJobsQuery = z.strictObject({
+  runner: uuid.optional(),
+  unitIds: z.array(uuid).max(500).optional(),
+  states: z.array(z.enum(SITES_ACTIVE_STATES)).min(1).max(3).optional(),
+  limit: z.number().int().min(1).max(2000).default(500),
+  afterId: uuid.optional(),
 })
-export type TreeGraphQueueQueryInput = z.input<typeof treeGraphQueueQuery>
+export type SitesActiveJobsQueryInput = z.input<typeof sitesActiveJobsQuery>
+
+/**
+ * Single-snapshot relational `/graph` load (`POST /views/graph/snapshot`): campaigns summary,
+ * chosen campaign detail (unlimited tracks + paginated/searchable hypotheses), fields, and
+ * zoom-adaptive LOD (`grid` + `best` above `lodThreshold`, or `frame` at/below it).
+ */
+export const graphSnapshotQuery = z.strictObject({
+  campaign: uuid.optional(),
+  track: uuid.optional(),
+  search: z.string().max(200).optional(),
+  limit: z.number().int().min(1).max(500).default(100),
+  offset: z.number().int().min(0).default(0),
+  to: z.number().int().min(0).optional(),
+  x: z.string().min(1).max(200).optional(),
+  y: z.string().min(1).max(200).optional(),
+  viewport: z
+    .strictObject({
+      xMin: z.number().finite(),
+      xMax: z.number().finite(),
+      yMin: z.number().finite(),
+      yMax: z.number().finite(),
+    })
+    .refine((v) => v.xMax >= v.xMin && v.yMax >= v.yMin, "viewport min must be <= max")
+    .optional(),
+  lodThreshold: z.number().int().min(0).max(50_000).default(2500),
+})
+export type GraphSnapshotQueryInput = z.input<typeof graphSnapshotQuery>
+
+/** On-demand N-hop lineage chain for a single run (`GET /runs/[id]/lineage`). */
+export const runLineageQuery = z.object({
+  depth: z.coerce.number().int().min(1).max(100).default(40),
+})
+export type RunLineageQueryInput = { depth?: number }
 
 /**
  * Who's on a campaign's work right now (the Graph's Agents and Units): the hypotheses and tracks
@@ -210,27 +239,6 @@ export const queueItemsQuery = z
     places: z.array(z.guid()).max(200).default([]),
   })
   .refine((q) => q.ids.length + q.places.length > 0, { message: "ids or places" })
-
-/**
- * A series' graph (docs/graph-design.md): its scope's newest items (a plot's scope: the series'
- * lanes over the window) and their edges, both ways, with the neighbours at their other ends.
- */
-export const graphQuery = z.strictObject({
-  scope: plotScope,
-  limit: z.number().int().min(1).max(GRAPH_ITEMS_MAX).default(GRAPH_ITEMS),
-})
-export type GraphQueryInput = z.input<typeof graphQuery>
-
-/**
- * Some of a series' graph's nodes read again (a patch, graph-live.ts): `members`' summaries and
- * edges both ways, `others`' summaries (neighbours, or nodes a message named).
- */
-export const graphPatchQuery = z.strictObject({
-  scope: plotScope,
-  members: z.array(z.guid()).max(1000),
-  others: z.array(z.guid()).max(1000),
-})
-export type GraphPatchQueryInput = z.input<typeof graphPatchQuery>
 
 export const lineageQuery = z.object({
   direction: z.enum(["up", "down", "both"]).default("both"),

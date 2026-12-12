@@ -113,6 +113,44 @@ export const listJobsQuery = z.object({
   after: uuid.optional(),
 })
 
+/** POST /jobs/status: batch status lookup for up to 500 job IDs in a single DB read. */
+export const BATCH_JOB_STATUS_MAX = 500
+export const batchJobStatusInput = z
+  .object({
+    ids: z.array(uuid).min(1).max(BATCH_JOB_STATUS_MAX),
+  })
+  .strict()
+export type BatchJobStatusInput = z.input<typeof batchJobStatusInput>
+
+export interface BatchJobRef {
+  role: string | null
+  system: string
+  locator: string
+  sizeBytes: number | null
+  mediaType: string | null
+  props: Record<string, unknown> | null
+}
+
+export interface BatchJobStatus {
+  id: string
+  status: (typeof JOB_STATES)[number]
+  attempt: number
+  outcome: (typeof JOB_OUTCOMES)[number] | null
+  failure: string | null
+  reason: string | null
+  unitId: string | null
+  startedAt: string | null
+  endedAt: string | null
+  folded: boolean
+  metrics: Record<string, number>
+  manifestLocator: string | null
+  refs: BatchJobRef[]
+}
+
+export interface BatchJobStatusResult {
+  jobs: BatchJobStatus[]
+}
+
 export const setUnitsInput = z.object({
   ids: z.array(uuid).min(1).max(1000),
   reason: z.string().max(500).optional(),

@@ -8,6 +8,7 @@
  * Items the runtime makes carry a source key under `research` (`onyx.` systems are the platform's
  * own), so making one again (a restart, a retried tool call) is the same item.
  */
+import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -135,8 +136,9 @@ export const runnerKeyPath = (run: string) =>
 
 function writeKey(path: string, key: RunKeyFile) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  writeFileSync(`${path}.tmp`, JSON.stringify(key), { mode: 0o600 })
-  renameSync(`${path}.tmp`, path)
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmp, JSON.stringify(key), { mode: 0o600 })
+  renameSync(tmp, path)
 }
 
 /**
@@ -153,11 +155,13 @@ export async function renewRunKey(dir: string, run: string): Promise<RunKeyFile>
     const { perScope: _, ...all } = await exchangeRunKey(run)
     writeKey(p, all)
     rmSync(runnerKeyPath(run), { force: true })
+    invalidateClientCache(dir)
     return all
   }
   const { perScope: __, ...runner } = await exchangeRunKey(run, RUNNER_SCOPE)
   writeKey(runnerKeyPath(run), runner)
   writeKey(p, work)
+  invalidateClientCache(dir)
   return work
 }
 
@@ -222,6 +226,46 @@ function healed(path: string, dir: string, run?: string) {
     const now = tokenIn(path)
     return now !== refused ? now : undefined
   }
+}
+
+const workClientCache = new Map<string, OnyxClient>()
+const runnerClientCache = new Map<string, OnyxClient>()
+
+/** Drop cached SDK instances for a run directory (called automatically after `renewRunKey`). */
+export function invalidateClientCache(dir?: string) {
+  if (!dir) {
+    workClientCache.clear()
+    runnerClientCache.clear()
+    return
+  }
+  for (const key of workClientCache.keys())
+    if (key.startsWith(`${dir}\0`)) workClientCache.delete(key)
+  for (const key of runnerClientCache.keys())
+    if (key.startsWith(`${dir}\0`)) runnerClientCache.delete(key)
+}
+
+/**
+ * Pooled `OnyxClient` for long-lived processes (the supervisor): reads the
+ * run key once instead of re-reading `run-key.json` on every request, and automatically picks up
+ * renewed keys on 401 via `healed()` or when `invalidateClientCache` is called.
+ */
+export function cachedClient(dir = process.env.ONYX_RESEARCH_RUN, run?: string): OnyxClient {
+  const cacheKey = `${dir ?? ""}\0${run ?? ""}`
+  const existing = workClientCache.get(cacheKey)
+  if (existing) return existing
+  const created = client(dir, run)
+  workClientCache.set(cacheKey, created)
+  return created
+}
+
+/** Pooled runner `OnyxClient` for the supervisor. */
+export function cachedRunnerClient(dir: string, run: string): OnyxClient {
+  const cacheKey = `${dir}\0${run}`
+  const existing = runnerClientCache.get(cacheKey)
+  if (existing) return existing
+  const created = runnerClient(dir, run)
+  runnerClientCache.set(cacheKey, created)
+  return created
 }
 
 /** The SDK as the run's runner: its runner key; with none (an older server), the run's one key. */
