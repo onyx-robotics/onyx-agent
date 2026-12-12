@@ -364,7 +364,14 @@ test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v
             unitId: null,
             startedAt: null,
             endedAt: null,
-            folded: true,
+            folded: false,
+            research: {
+              endpoint: "t.bench",
+              git_sha: "c0ffee1234",
+              kind: "measure",
+              gate_run: gateRunId,
+              gate_on: "t.sim",
+            },
             metrics: {},
             manifestLocator: null,
             refs: [],
@@ -382,6 +389,7 @@ test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v
             startedAt: null,
             endedAt: null,
             folded: true,
+            research: {},
             metrics: { "t.score": 42.5 },
             manifestLocator: null,
             refs: [],
@@ -399,6 +407,7 @@ test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v
             startedAt: null,
             endedAt: null,
             folded: true,
+            research: {},
             metrics: {},
             manifestLocator: null,
             refs: [],
@@ -457,10 +466,8 @@ test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v
       (c) => c.path.startsWith("/jobs/") && c.method === "GET" && !c.path.endsWith("/files")
     )
   ).toHaveLength(0)
-  // Only ONE getEntity (for the finished experiment's props); zero for scoringId or gateRunId!
-  expect(httpCalls.filter((c) => c.path.startsWith("/entities/"))).toEqual([
-    { method: "GET", path: `/entities/${pendingIds[0]}` },
-  ])
+  expect(httpCalls).toEqual([{ method: "POST", path: "/jobs/status" }])
+  expect(run.getResult(pendingIds[0]!)?.commit).toBe("c0ffee1234")
   const saved = run.getResult(pendingIds[0]!)
   expect(saved).toMatchObject({
     id: pendingIds[0],
@@ -826,7 +833,6 @@ test("startWorker fails cleanly with explicit error/event when stacked base_comm
 
     const taskId = "01a20000-0000-7000-8000-00000000ba5e"
     sup["hold"](taskId, { attempt: 1, unit: "worker-1" })
-    sup["slots"].set("worker-1", taskId)
 
     await expect(
       sup["startWorker"]({
@@ -845,7 +851,7 @@ test("startWorker fails cleanly with explicit error/event when stacked base_comm
 
     expect(agentCalled).toBe(false)
     expect(sup["state"].workers[taskId]).toBeUndefined()
-    expect(sup["slots"].has("worker-1")).toBe(false)
+    expect(sup["running"].get("worker-1")).toBe(0)
     const events = run.recentEvents(10, "worker_failed")
     expect(events).toHaveLength(1)
     expect(events[0]!.task).toBe(taskId)
@@ -934,4 +940,19 @@ test("wakeVarop preserves unseen, turnNotes, and inbox messages on non-abort fai
   } finally {
     run.close()
   }
+})
+
+test("only acknowledged ends leave the journal, including after restart", async () => {
+  const { sup } = runWithExperimentsOut()
+  for (const id of ["a", "b", "c"]) {
+    sup["hold"](id, { attempt: 1, unit: "workers" })
+    sup["end"](id, "succeeded")
+  }
+  const sent = sup["outbox"].splice(0, 2)
+  sup["acknowledge"](sent, [{ index: 1, reason: "try again" }])
+  expect(sup["heldList"]().map((h) => h.id)).toEqual(["b", "c"])
+  const resumed = new Supervisor(sup["cfg"], sup["run"])
+  await resumed["resume"]()
+  expect(resumed["outbox"].map((r) => r.id)).toEqual(["b", "c"])
+  sup["run"].close()
 })

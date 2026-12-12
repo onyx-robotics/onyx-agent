@@ -656,6 +656,24 @@ export class ResearchStore {
     return existing
   }
 
+  // The submission path needs only active wait sets, never historical result payloads.
+  pendingCount(): number {
+    const row = this.conn().get<{ n: number }>(`SELECT count(*) AS n FROM workers w
+      JOIN meta k ON k.key='kv:workers/' || w.task || '/pending.json'
+      JOIN json_each(k.value) AS j
+      LEFT JOIN runs r ON r.id=j.value
+      WHERE w.phase!='done' AND r.id IS NULL`)
+    return row!.n
+  }
+
+  recordIds(): string[] {
+    return this.conn()
+      .all<{ id: string }>(
+        "SELECT id FROM runs WHERE json_array_length(data,'$.files')>0 ORDER BY ended_at,id"
+      )
+      .map((r) => r.id)
+  }
+
   listRuns(opts: { task?: string; limit?: number } = {}): ExperimentResult[] {
     if (opts.task && opts.limit) {
       return this.conn()
@@ -792,12 +810,15 @@ export class ResearchStore {
     const now = Date.now()
     const tracks = board.tracks ?? []
     const hypotheses = board.hypotheses ?? []
-    this.conn().run("DELETE FROM tracks")
+    this.conn().run("DELETE FROM tracks WHERE id NOT IN (SELECT value FROM json_each(?))", [
+      JSON.stringify(tracks.map((t, i) => t.id ?? `track-${i}`)),
+    ])
     tracks.forEach((t, i) => {
       const partial = (t ?? {}) as Partial<TrackRecord>
       this.conn().run(
         `INSERT INTO tracks (id, name, why, status, weight, ord, data, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ ON CONFLICT(id) DO UPDATE SET name=excluded.name, why=excluded.why, status=excluded.status, weight=excluded.weight, ord=excluded.ord, data=excluded.data, updated_at=excluded.updated_at WHERE tracks.data<>excluded.data OR tracks.ord<>excluded.ord`,
         [
           partial.id ?? `track-${i}`,
           partial.name ?? "",
@@ -810,12 +831,15 @@ export class ResearchStore {
         ]
       )
     })
-    this.conn().run("DELETE FROM hypotheses")
+    this.conn().run("DELETE FROM hypotheses WHERE id NOT IN (SELECT value FROM json_each(?))", [
+      JSON.stringify(hypotheses.map((h, i) => h.id ?? `hyp-${i}`)),
+    ])
     hypotheses.forEach((h, i) => {
       const partial = (h ?? {}) as Partial<HypothesisRecord>
       this.conn().run(
         `INSERT INTO hypotheses (id, title, track_id, task, priority, base, at, measurement, ord, data)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ ON CONFLICT(id) DO UPDATE SET title=excluded.title, track_id=excluded.track_id, task=excluded.task, priority=excluded.priority, base=excluded.base, at=excluded.at, measurement=excluded.measurement, ord=excluded.ord, data=excluded.data WHERE hypotheses.data<>excluded.data OR hypotheses.ord<>excluded.ord`,
         [
           partial.id ?? `hyp-${i}`,
           partial.title ?? "",

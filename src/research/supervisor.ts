@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { createHash } from "node:crypto"
-import { hostname } from "node:os"
+import { availableParallelism, hostname } from "node:os"
 import { dirname, join, normalize, relative } from "node:path"
 
 import {
@@ -355,12 +355,8 @@ export class Supervisor {
   private readonly journal = new Map<string, HeldJob>()
   private outbox: Record<string, unknown>[] = []
   private readonly running = new Map<string, number>()
-  /**
-   * Worker slots in use: slot -> the worker whose turn runs in it, exactly while that turn's job
-   * is held there. A turn that ends with experiments in flight ends its job, so the platform frees
-   * the slot too; the worker's next turn is a new job in the queue (queueTurn).
-   */
-  private readonly slots = new Map<string, string>()
+  private readonly workReady = new Wake()
+  private readonly resultsReady = new Wake()
   private varopBusy = false
   /** tracks currently running an independent per-track planning wake */
   private readonly planningTracks = new Set<string>()
@@ -407,7 +403,7 @@ export class Supervisor {
     this.worktrees = new WorktreePool(
       this.repo,
       this.run.path("worktrees"),
-      Math.max(2, this.cfg.workers),
+      Math.min(availableParallelism(), this.cfg.workers),
       { activePaths: activeWorktrees }
     )
   }
@@ -511,7 +507,6 @@ export class Supervisor {
       return
     }
     if (this.run.isWorkerFinished(task)) return this.endTask(task, "succeeded")
-    this.slots.set(h.unit, task)
     if (this.pendingOf(task).length) return this.waitOnExperiments(task)
     this.log(`worker ${short(task)} resumes in ${h.unit}`)
     if (w.session)
@@ -676,31 +671,41 @@ export class Supervisor {
 
   // ------------------------------------------------------------ runner
 
-  private slotKeys() {
-    return Array.from({ length: this.cfg.workers }, (_, i) => `worker-${i + 1}`)
+  // An attempt owns its workspace and worker identity. Homogeneous execution
+  // capacity needs just one inventory entry, even for a very large target.
+  private units() {
+    const active = [...this.running.values()].reduce((n, count) => n + count, 0)
+    const capacity = Math.min(this.cfg.workers, 10_000)
+    let free = Math.max(0, Math.min(capacity - active, 10_000 - this.journal.size))
+    if (this.past() && !this.queueClosed) free = 0
+    else if (this.heldBack()) {
+      // Later turns have queue priority. They must drain even at endpoint saturation.
+      free = Math.min(
+        free,
+        Object.values(this.state.workers).filter((w) => w.phase === "queued" && w.submitted).length
+      )
+    }
+    return [
+      {
+        key: "workers",
+        type: "agent_worker",
+        name: `${hostname()} workers`,
+        capacity: Math.max(capacity, active),
+        free,
+      },
+    ]
   }
 
-  /**
-   * Each worker slot is a unit of its own (worker-1 …), free while no turn's job is held in it.
-   * The queue fills it: a worker's next turn first (TURN_PRIORITY), then the var-op's hypotheses.
-   * Past the deadline, once the hypotheses still queued are cancelled, slots take only later turns.
-   */
-  private units(): { key: string; type: string; name: string; capacity: number; free: number }[] {
-    // Backpressure: while every endpoint has EXPERIMENT_BACKLOG times what it runs at once in
-    // experiments queued and not ended, slots take no turn until some end. A worker waiting on its
-    // experiments holds no slot, so without it each free slot starts another hypothesis whose
-    // experiments join the line: in one run 182 waited on 8 bench slots, most never to run before
-    // the run's end. Endpoint by endpoint, by what each really runs at once (backpressure)
-    const offering = (!this.past() || this.queueClosed) && !this.heldBack()
-    return [
-      ...this.slotKeys().map((key, i) => ({
-        key,
-        type: "agent_worker",
-        name: `${hostname()} worker ${i + 1}`,
-        capacity: 1,
-        free: offering && !this.slots.has(key) ? 1 : 0,
-      })),
-    ]
+  private acknowledge(
+    sent: Record<string, unknown>[],
+    rejected: { index: number; reason: string }[]
+  ) {
+    const failed = new Set(rejected.map((r) => r.index))
+    for (const r of rejected) this.log(`report ${sent[r.index]?.id} rejected: ${r.reason}`)
+    sent.forEach((r, i) => {
+      if (failed.has(i)) this.outbox.push(r)
+      else if (r.state === "ended") this.release(String(r.id))
+    })
   }
 
   private past() {
@@ -787,19 +792,19 @@ export class Supervisor {
       }
       // what's sent leaves the outbox now: a job that ends while the sync is out reports in the
       // next one (sharing the array, its report was dropped unsent and the job counted as lost)
-      const sent = this.outbox
-      this.outbox = []
+      const sent = this.outbox.splice(0, 1000)
+      const units = this.units()
+      const maxAssign = Math.min(500, units[0]!.free)
       try {
         const res = await this.runnerOnyx.runnerSync({
           instance: this.instance,
           version: "research-0.1",
-          units: this.units(),
+          units,
+          maxAssign,
           held: this.heldList(),
           reports: sent,
         })
-        for (const r of res.rejected) this.log(`report rejected: ${r.reason}`)
-        // acknowledged: the ends it sent are the platform's now
-        for (const r of sent) if (r.state === "ended") this.release(String(r.id))
+        this.acknowledge(sent, res.rejected)
         for (const id of [...res.stale, ...res.cancel]) {
           // a queued task the var-op withdrew, or one gone elsewhere: nothing of ours runs it yet
           const h = this.journal.get(id)
@@ -821,21 +826,25 @@ export class Supervisor {
           })
           // a turn has its slot from now: setting a worker up takes seconds, and a slot still
           // offered meanwhile would be given a second task (and the platform would show both there)
-          this.slots.set(a.unit, worker)
           const work = worker === a.id ? this.startWorker(a) : this.continueWorker(a, worker)
           this.track(work).catch((e: Error) => {
-            if (this.slots.get(a.unit) === worker) this.slots.delete(a.unit)
             this.log(`turn ${short(a.id)} failed: ${e.message}`)
             this.end(a.id, "failed", { failure: "infra", reason: e.message.slice(0, 900) })
           })
         }
-        wait = res.assign.length || sent.length ? 200 : Math.min(res.nextInMs, 2000)
+        wait =
+          !res.rejected.length &&
+          (this.outbox.length || (maxAssign && res.assign.length >= maxAssign))
+            ? 0
+            : res.assign.length || sent.length
+              ? 200
+              : Math.min(res.nextInMs, 2000)
       } catch (e) {
         // not acknowledged: sent again, ahead of what's come since
         this.outbox = [...sent, ...this.outbox]
         this.log(`sync: ${(e as Error).message}`)
       }
-      await sleep(wait)
+      if (wait) await this.workReady.wait(wait)
     }
     await this.finish()
   }
@@ -886,20 +895,26 @@ export class Supervisor {
     // the last sync: what ended goes in, and it leaves, so its slots are archived (but one still
     // holding a turn cut short, which the restart takes back up). What it acknowledges leaves the
     // journal, as in any sync
-    const sent = this.outbox
-    this.outbox = []
-    await this.runnerOnyx
-      .runnerSync({
-        instance: this.instance,
-        units: this.units(),
-        held: this.heldList(),
-        reports: sent,
-        leaving: true,
-      })
-      .then(() => {
-        for (const r of sent) if (r.state === "ended") this.release(String(r.id))
-      })
-      .catch((e: Error) => this.log(`the last sync: ${e.message}`))
+    do {
+      const sent = this.outbox.splice(0, 1000)
+      const leaving = !this.outbox.length
+      try {
+        const res = await this.runnerOnyx.runnerSync({
+          instance: this.instance,
+          units: this.units(),
+          maxAssign: 0,
+          held: this.heldList(),
+          reports: sent,
+          leaving,
+        })
+        this.acknowledge(sent, res.rejected)
+        if (leaving || res.rejected.length) break
+      } catch (e) {
+        this.outbox.unshift(...sent)
+        this.log(`the last sync: ${(e as Error).message}`)
+        break
+      }
+    } while (this.outbox.length)
     this.run.close()
   }
 
@@ -961,15 +976,14 @@ export class Supervisor {
       ...extra,
     }
     this.outbox.push(h.report)
+    this.workReady.signal()
     this.running.set(h.unit, Math.max(0, (this.running.get(h.unit) ?? 1) - 1))
     this.save()
   }
 
-  /** What it holds, as a sync says it: the jobs whose end isn't acknowledged yet aren't held. */
+  /** Keep the complete inventory across report pages, including unacknowledged ends. */
   private heldList() {
-    return [...this.journal.entries()]
-      .filter(([, h]) => !h.report)
-      .map(([id, h]) => ({ id, attempt: h.attempt }))
+    return [...this.journal.entries()].map(([id, h]) => ({ id, attempt: h.attempt }))
   }
 
   private started(id: string) {
@@ -1020,7 +1034,6 @@ export class Supervisor {
         },
         { task, entityId: hypothesis }
       )
-      if (this.slots.get(a.unit) === task) this.slots.delete(a.unit)
       this.end(task, "failed", { failure: "invalid", reason: reason.slice(0, 900) })
       throw new Error(reason)
     }
@@ -1077,7 +1090,6 @@ export class Supervisor {
     const w = this.state.workers[task]
     if (!w || w.phase !== "queued" || w.turnJob !== a.id || !w.nextPrompt) {
       // a turn its worker no longer waits for (sent again, or the worker has ended): let it go
-      if (this.slots.get(a.unit) === task) this.slots.delete(a.unit)
       this.end(a.id, "cancelled", { reason: "its worker isn't waiting for this turn" })
       return
     }
@@ -1098,7 +1110,6 @@ export class Supervisor {
   private async workerTurn(task: string, prompt: string, fork: boolean, slot: string) {
     const w = this.state.workers[task]!
     w.phase = "running"
-    this.slots.set(slot, task)
     this.saveWorker(w)
     const r = await (this.opts.runAgent ?? runAgent)({
       agent: this.cfg.agent,
@@ -1141,7 +1152,6 @@ export class Supervisor {
   /** End the worker's turn job: the platform frees its slot, and so does this. */
   private endTurn(task: string, outcome: string, extra: Record<string, unknown> = {}) {
     const w = this.state.workers[task]!
-    for (const [slot, t] of this.slots) if (t === task) this.slots.delete(slot)
     if (w.turnJob) this.end(w.turnJob, outcome, extra)
     w.turnJob = null
   }
@@ -1206,6 +1216,7 @@ export class Supervisor {
       },
     ])
     w.submitted = true
+    this.workReady.signal()
     this.saveWorker(w)
     this.log(`worker ${short(w.task)} is back in the queue for a slot (turn ${turn})`)
   }
@@ -1291,8 +1302,6 @@ export class Supervisor {
         if (w.phase !== "waiting") continue
         const pending = this.pendingOf(w.task)
         if (!pending.every((id) => this.state.results[id])) continue
-        w.pending = []
-        w.experiments.push(...pending)
         const digest = pending.map((id) => this.describe(this.state.results[id]!)).join("\n\n")
         // the graph as it is now: what others (and earlier runs) have learned since this worker began
         const related = await relatedText(this.onyx, {
@@ -1309,15 +1318,19 @@ export class Supervisor {
             : ""
         }${next}`
         w.phase = "queued"
-        w.turnJob = null
+        w.pending = []
+        for (const id of pending) w.experiments.push(id)
+        w.turnJob = this.onyx.newId()
         w.submitted = false
-        this.saveWorker(w)
-        this.run.write(`workers/${w.task}/pending.json`, [])
+        this.run.store.immediate(() => {
+          this.saveWorker(w)
+          this.run.write(`workers/${w.task}/pending.json`, [])
+        })
         await this.queueTurn(w).catch((e: Error) =>
           this.log(`worker ${short(w.task)}: queueing its next turn: ${e.message}`)
         )
       }
-      await sleep(2000)
+      await this.resultsReady.wait(2000)
     }
   }
 
@@ -1430,19 +1443,23 @@ export class Supervisor {
       }
     }
 
-    for (const item of items) {
-      if (batchMap) {
-        const st = batchMap.get(item.id)
-        if (!st || st.status !== "ended") continue
-        if (item.scoringId && st.outcome === "succeeded") {
-          const sc = batchMap.get(item.scoringId)
-          if (sc && sc.status !== "ended") continue
+    const queue = items.values()
+    const drain = async () => {
+      for (const item of queue) {
+        if (batchMap) {
+          const st = batchMap.get(item.id)
+          if (!st || st.status !== "ended") continue
+          if (item.scoringId && st.outcome === "succeeded") {
+            const sc = batchMap.get(item.scoringId)
+            if (!sc || sc.status !== "ended") continue
+          }
         }
+        await this.siteResult(item.id, item.task, seen, batchMap, item).catch((e: Error) =>
+          this.log(`experiment ${short(item.id)}: ${e.message}`)
+        )
       }
-      await this.siteResult(item.id, item.task, seen, batchMap, item).catch((e: Error) =>
-        this.log(`experiment ${short(item.id)}: ${e.message}`)
-      )
     }
+    await Promise.all(Array.from({ length: Math.min(8, items.length) }, drain))
   }
 
   private async siteResult(
@@ -1502,8 +1519,12 @@ export class Supervisor {
     }
     seen.delete(`${id}:score`)
 
-    const item = (await this.onyx.getEntity(id)) as { props?: Record<string, unknown> }
-    const props = item.props ?? {}
+    const props =
+      batched?.research ??
+      ((await this.onyx.getEntity(id)) as { props?: Record<string, unknown> }).props ??
+      {}
+    // Older servers only expose submitted properties after projection.
+    if (!props.git_sha && batched && !batched.folded) return
 
     // its run's kind of unit may be gated (docs/jobs.md, "Gates"): resolve using batch status
     // directly whenever available so we avoid redundant `getEntity` round-trips
@@ -1550,10 +1571,15 @@ export class Supervisor {
     // how it ended, for the worker: as its run did, and as its scoring did when that ran
     const outcome = scoring ? scoring.outcome : job.outcome
     const ok = outcome === "succeeded"
-    const listed = await this.onyx.jobFiles(id).catch((e: Error) => {
-      this.log(`experiment ${short(id)}: its files: ${e.message}`)
-      return { site: null, dir: null, files: [] } as JobFiles
-    })
+    const list = async (jobId: string): Promise<JobFiles> => {
+      const status = batchMap?.get(jobId)
+      if (status?.research && !status.refs.length && !status.manifestLocator)
+        return { site: null, dir: null, files: [] }
+      // A manifest is not permission to bypass the authorized file reader.
+      // Retry on the next sweep while projection or storage is unavailable.
+      return this.onyx.jobFiles(jobId)
+    }
+    const listed = await list(id)
     // this machine's own site: its files are on this disk, in the site's state folder where the
     // site said (it has no file server), and are read there. Another machine's are downloaded
     // ONYX_RESEARCH_FILES=storage reads those in the org's storage from there even here (to
@@ -1574,7 +1600,7 @@ export class Supervisor {
         : ""
     const filesDir = join(this.experimentsDir(task), short(id))
     const into = async (jobId: string, l: JobFiles | null, sub: string) => {
-      l ??= await this.onyx.jobFiles(jobId).catch(() => ({ site: null, dir: null, files: [] }))
+      l ??= await list(jobId)
       const dir = join(filesDir, sub)
       const at = local(l)
       const got = at ? copyFiles(at, dir) : await this.download(jobId, l.files, dir)
@@ -1623,6 +1649,7 @@ export class Supervisor {
     }
     this.state.results[id] = result
     this.saveResult(result)
+    this.resultsReady.signal()
     this.run.appendEvent(
       "experiment_ended",
       { endpoint: result.endpoint, outcome, metrics },
@@ -2258,4 +2285,29 @@ export function steer(cfgPath: string, message: string) {
   const inbox = join(runDirPathFor(loadConfig(cfgPath)), "inbox")
   mkdirSync(inbox, { recursive: true })
   writeFileSync(join(inbox, `${Date.now()}.md`), message)
+}
+
+// One consumer per latch. A signal during asynchronous work survives until wait().
+class Wake {
+  private ready = false
+  private resume?: () => void
+  signal() {
+    if (this.resume) this.resume()
+    else this.ready = true
+  }
+  async wait(ms: number) {
+    if (this.ready) {
+      this.ready = false
+      return
+    }
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer)
+        this.resume = undefined
+        resolve()
+      }
+      const timer = setTimeout(finish, ms)
+      this.resume = finish
+    })
+  }
 }

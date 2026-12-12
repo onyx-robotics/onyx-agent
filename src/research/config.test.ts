@@ -86,3 +86,22 @@ test("the base agent's session carries on only in the CLI it's a session of", ()
     baseSession({ base: { agent: "a", session: null } } as RunState, { agent: "claude" })
   ).toThrow("run setup first")
 })
+
+test("large campaigns round trip independent worker and endpoint targets without truncation", () => {
+  const cfg = {
+    name: "n",
+    goal: "g",
+    remote: "r",
+    editable: ["a.py"],
+    evaluate: "true",
+    metrics: [{ key: "t.score", better: "higher" }],
+    endpoints: [{ type: "t.sim", label: "sim", guide: "g.md", site: true, capacity: 256 }],
+  }
+  for (const workers of [64, 65, 100, 101, 128, 256, 10_001, Number.MAX_SAFE_INTEGER]) {
+    const loaded = researchConfig.parse(JSON.parse(JSON.stringify({ ...cfg, workers })))
+    expect(loaded.workers).toBe(workers)
+    expect(loaded.endpoints[0]!.capacity).toBe(256)
+  }
+  for (const workers of [0, -1, 0.1, Number.MAX_SAFE_INTEGER + 1])
+    expect(researchConfig.safeParse({ ...cfg, workers }).success).toBe(false)
+})

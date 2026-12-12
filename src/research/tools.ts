@@ -25,7 +25,7 @@ import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
 import { experimentJobs, gateScoring, scored, scoringOf } from "./stages"
-import { recordJobs, runFromEnv, type Board, type ExperimentResult, type RunDir } from "./state"
+import { runFromEnv, type Board, type ExperimentResult, type RunDir } from "./state"
 
 export type { Board } from "./state"
 
@@ -533,10 +533,9 @@ const COMMANDS: Record<
       if (!ep)
         throw new Usage(`--endpoint: one of ${e.cfg.endpoints.map((x) => x.type).join(", ")}`)
       if (!o.m) throw new Usage('-m "<what this experiment tests>"')
-      const runState = e.run.state()
-      const w = runState.workers[task]
+      const w = e.run.getWorker(task)
       if (!w) throw new Error(`no worker for task ${task}`)
-      const rawSpaceId = w.spaceId ?? runState.spaceId
+      const rawSpaceId = w.spaceId ?? (e.run.store.readMetaFields()?.spaceId as string | undefined)
       const casSpaceId = rawSpaceId && UUID.test(rawSpaceId) ? rawSpaceId : undefined
       const casJobId = UUID.test(task) ? task : undefined
       const pending = e.run.read<string[]>(`workers/${task}/pending.json`) ?? []
@@ -617,12 +616,7 @@ const COMMANDS: Record<
       // priority of its next one, so a run using little of the endpoint goes ahead of one using a
       // lot. (Two runs on one site's bench, at equal priority, were served first come: one run's
       // slow experiments held 7 of 8 slots and the other's waited behind them.)
-      const s = e.run.state()
-      let inFlight = 0
-      for (const x of Object.values(s.workers))
-        if (x.phase !== "done")
-          for (const p of e.run.read<string[]>(`workers/${x.task}/pending.json`) ?? [])
-            if (!s.results[p]) inFlight++
+      const inFlight = e.run.store.pendingCount()
       // the experiment is its run (stages.ts), with its scoring by the endpoint's scorer, when it
       // has one, as a job of its own after it. An endpoint with a run command runs on this
       // machine's site's compute, which reads the command from the commit; a site's endpoint,
@@ -650,7 +644,7 @@ const COMMANDS: Record<
           ...(submitted.patchSha256 ? { patch_sha256: submitted.patchSha256 } : {}),
         },
         // for an endpoint that reads the run's records: which there are, as of now
-        ...(ep.records ? { records: recordJobs(s.results) } : {}),
+        ...(ep.records ? { records: e.run.store.recordIds() } : {}),
         priority: -inFlight,
         links: [
           { rel: "tests", dst: w.hypothesis },

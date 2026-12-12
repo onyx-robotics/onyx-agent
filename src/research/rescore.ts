@@ -135,40 +135,31 @@ export async function rescore(cfgPath: string, deps: RescoreDeps = {}): Promise<
       `scoring ${jobs.length} experiment(s) again by measurement ${measurement} (${cfg.baseBranch} at ${scorer.slice(0, 10)})`
     )
     let failed = 0
-    for (const { was, id } of sent) {
-      let job: {
-        state: string
-        outcome: string | null
-        failure: string | null
-        reason: string | null
+    const pending = new Map(sent.map(({ was, id }) => [id, was]))
+    while (pending.size) {
+      const { jobs: statuses } = await onyx.jobsStatus([...pending.keys()])
+      if (statuses.length !== pending.size)
+        throw new Error("Some scoring jobs are missing or no longer visible")
+      for (const job of statuses) {
+        if (job.status !== "ended") continue
+        const { id, metrics } = job
+        const was = pending.get(id)!
+        pending.delete(id)
+        if (job.outcome !== "succeeded") failed++
+        else
+          run.update<Record<string, string[]>>("rescored.json", (of) => ({
+            ...(of ?? {}),
+            [was.id]: [...new Set([...((of ?? {})[was.id] ?? []), measurement])],
+          }))
+        console.log(
+          `${was.id.slice(-8)} -> ${id.slice(-8)}  @${was.commit.slice(0, 10)}  ${numbers(was.metrics)}  ->  ${
+            job.outcome === "succeeded"
+              ? numbers(metrics)
+              : `${job.outcome}: ${job.failure ?? ""} ${job.reason ?? ""}`.trim()
+          }`
+        )
       }
-      do {
-        await Bun.sleep(1000)
-        job = (await onyx.getJob(id)) as typeof job
-      } while (job.state !== "ended")
-      // its metrics are recorded a moment after its end is visible
-      let metrics: Record<string, number> = {}
-      for (let look = 0; look < 5 && job.outcome === "succeeded"; look++) {
-        const item = (await onyx.getEntity(id)) as {
-          metrics?: { property: string; value: number }[]
-        }
-        metrics = Object.fromEntries((item.metrics ?? []).map((m) => [m.property, m.value]))
-        if (Object.keys(metrics).length) break
-        await Bun.sleep(1000)
-      }
-      if (job.outcome !== "succeeded") failed++
-      else
-        run.update<Record<string, string[]>>("rescored.json", (of) => ({
-          ...(of ?? {}),
-          [was.id]: [...new Set([...((of ?? {})[was.id] ?? []), measurement])],
-        }))
-      console.log(
-        `${was.id.slice(-8)} -> ${id.slice(-8)}  @${was.commit.slice(0, 10)}  ${numbers(was.metrics)}  ->  ${
-          job.outcome === "succeeded"
-            ? numbers(metrics)
-            : `${job.outcome}: ${job.failure ?? ""} ${job.reason ?? ""}`.trim()
-        }`
-      )
+      if (pending.size) await Bun.sleep(1000)
     }
     return failed ? 1 : 0
   } finally {

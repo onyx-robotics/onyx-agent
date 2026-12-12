@@ -111,6 +111,7 @@ export const siteRecordInput = z
     job: z.string().uuid(),
     attempt: z.number().int().min(1),
     record: z.string().uuid().optional(),
+    paths: z.array(z.string().min(1).max(4096)).min(1).optional(),
   })
   .strict()
 export type SiteRecordInput = z.infer<typeof siteRecordInput>

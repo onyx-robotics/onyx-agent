@@ -141,6 +141,7 @@ export interface BatchJobStatus {
   unitId: string | null
   startedAt: string | null
   endedAt: string | null
+  research?: Record<string, unknown>
   folded: boolean
   metrics: Record<string, number>
   manifestLocator: string | null
