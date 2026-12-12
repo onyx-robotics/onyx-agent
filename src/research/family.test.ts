@@ -5,7 +5,9 @@ import { join } from "node:path"
 import { uuidv7 } from "../sdk"
 import { researchConfig } from "./config"
 import {
+  activeFamily,
   advanceFamily,
+  finishFamily,
   familyCommand,
   familyRecipe,
   familySize,
@@ -74,6 +76,7 @@ for (const total of [32, 128, 513])
         recipe,
         endpoints
       )
+      const cancellations: string[][] = []
       const seen = new Map<string, StageJob>(),
         gate = new Map<string, string>()
       let drop = true
@@ -98,7 +101,10 @@ for (const total of [32, 128, 513])
           }
           return { jobs: ack }
         },
-        cancelJobs: async () => ({ jobs: [] }),
+        cancelJobs: async (ids: string[]) => {
+          cancellations.push(ids)
+          return { jobs: [] }
+        },
       }
       const results: Record<string, ExperimentResult> = {}
       await expect(advanceFamily(run, client, id, results)).rejects.toThrow("lost ack")
@@ -136,6 +142,25 @@ for (const total of [32, 128, 513])
         completed: total,
       })
       expect(() => familyCommand(run, id, "inspect", uuidv7())).toThrow("another worker")
+      finishFamily(run, task)
+      const original = Object.keys(results).at(-1)!
+      expect(() => familyCommand(run, id, "retry", task, total)).toThrow("completed trial")
+      familyCommand(run, id, "retry", task, total - 1)
+      const retry = activeFamily(run, task)!
+      const page = (await advanceFamily(run, client, retry, results)).page!
+      expect(page).toHaveLength(1)
+      const t = page[0]!
+      expect(t.id).not.toBe(original)
+      expect(seen.get(t.id)!.props).toMatchObject({ retry_of: original, seed: total - 1 })
+      familyCommand(run, retry, "cancel", task)
+      await advanceFamily(run, client, retry, results)
+      expect(new Set(cancellations[0])).toEqual(new Set([t.id, t.score, t.sim, gate.get(t.id)!]))
+      expect(() => familyCommand(run, retry, "resume", task)).toThrow()
+      results[t.id] = { id: t.id, outcome: "cancelled" } as ExperimentResult
+      const cancelled = await advanceFamily(run, client, retry, results)
+      expect(cancelled.complete).toBe(true)
+      expect(cancelled.cancelled).toBe(true)
+      expect(seen.size).toBe((total + 1) * 3)
     } finally {
       run.close()
       rmSync(dir, { recursive: true, force: true })
