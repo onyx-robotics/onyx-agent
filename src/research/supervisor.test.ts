@@ -9,7 +9,6 @@ import { OnyxApiError, OnyxClient, uuidv7, type BatchJobStatus } from "../sdk"
 import { researchConfig, type LoadedConfig } from "./config"
 import { git } from "./git"
 import { boardText } from "./tools"
-import { familyRecipe, openFamily } from "./family"
 import type { StageJob } from "./stages"
 import { RunDir, type RunState, type WorkerState } from "./state"
 import {
@@ -1004,65 +1003,57 @@ test("only acknowledged ends leave the journal, including after restart", async 
   sup["run"].close()
 })
 
-test("128 waiting families share endpoint capacity even across a lost acknowledgement", async () => {
-  const assignments = new Map<string, Set<string>>()
-  const calls: string[] = []
+test("a worker resumes once with both experiments even if the turn acknowledgement is lost", async () => {
+  const sent: StageJob[] = []
   const { sup } = runWithExperimentsOut(undefined, {
-    submitJobs: async (batch: StageJob[]) => {
-      for (const item of batch) {
-        const family = String(item.props.family)
-        calls.push(item.id)
-        if (!assignments.has(family)) assignments.set(family, new Set())
-        assignments.get(family)!.add(item.id)
-      }
-      if (calls.length === batch.length) throw new Error("reply lost after commit")
-      return { jobs: batch.map(({ id }) => ({ id, duplicate: false })) }
+    newId: uuidv7,
+    related: async () => ({ results: [] }),
+    submitJobs: async (jobs: StageJob[]) => {
+      sent.push(...jobs)
+      if (sent.length === 1) throw new Error("reply lost after commit")
+      return { jobs: jobs.map(({ id }) => ({ id, duplicate: true })) }
     },
   })
-  const run = sup["run"],
-    state = sup["state"]
+  const run = sup["run"]
+  const sweep = async (s: Supervisor) => {
+    s["resultsReady"].wait = async () => {
+      s["stopping"] = true
+    }
+    s["stopping"] = false
+    await s["waitingLoop"]()
+  }
   try {
-    state.deadline = Date.now() + 60000
-    const template = state.workers.w1!
-    const ep = { ...sup["cfg"].endpoints[0]!, site: true, capacity: 64 }
-    const families = []
-    for (let i = 0; i < 128; i++) {
-      const task = "w" + (i + 1)
-      state.workers[task] = { ...template, task }
-      run.write(`workers/${task}/pending.json`, [])
-      const family = openFamily(
-        run,
-        task,
-        {
-          id: uuidv7(),
-          endpoint: ep,
-          name: "shared",
-          remote: "r",
-          branch: "main",
-          commit: "trial",
-          scorer: "approved",
-          props: { measurement: "m" },
-          timeLimits: {},
-          newId: uuidv7,
-        },
-        familyRecipe.parse({ version: 1, seeds: [1, 2, 3, 4, 5, 6, 7, 8] }),
-        [ep]
-      )
-      families.push(family.id)
-    }
-    // Stop at each reconciliation boundary. The first reservation is still
-    // outstanding even while its acknowledgement is being recovered.
-    sup["resultsReady"].wait = async () => {
-      sup["stopping"] = true
-    }
-    for (let sweep = 0; sweep < 2; sweep++) {
-      sup["stopping"] = false
-      await sup["waitingLoop"]()
-      expect(assignments.size).toBe(128)
-      expect(families.every((id) => assignments.get(id)?.size === 1)).toBe(true)
-      expect(calls.length).toBe(128 + sweep)
-    }
-    expect(calls[128]).toBe(calls[0])
+    const state = sup["state"]
+    state.deadline = Date.now() + 60_000
+    state.workers.w1!.title = "fixture"
+    sup["save"]()
+    const result = (id: string, score: number) => ({
+      id,
+      task: "w1",
+      endpoint: "t.bench",
+      commit: "abc",
+      status: "ended",
+      outcome: "succeeded",
+      metrics: { "t.score": score },
+      logTail: "",
+      endedAt: 1,
+    })
+    state.results["exp-ended"] = result("exp-ended", 11)
+    await sweep(sup)
+    expect(sent).toHaveLength(0)
+    state.results["exp-out"] = result("exp-out", 23)
+    await sweep(sup)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ type: "worker_task", props: { continues: "w1" } })
+    const resumed = new Supervisor(sup["cfg"], run, { onyx: sup["onyx"] })
+    await sweep(resumed)
+    expect(sent.map((j) => j.id)).toEqual([sent[0]!.id, sent[0]!.id])
+    const worker = run.getWorker("w1")!
+    expect(worker.experiments).toEqual(["exp-ended", "exp-out"])
+    expect(worker.nextPrompt).toContain("t.score=11")
+    expect(worker.nextPrompt).toContain("t.score=23")
+    expect(worker.submitted).toBe(true)
+    expect(run.read<string[]>("workers/w1/pending.json")).toEqual([])
   } finally {
     run.close()
   }

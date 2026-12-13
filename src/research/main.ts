@@ -1,6 +1,3 @@
-import { familyCommand } from "./family"
-import { loadConfig as familyConfig } from "./config"
-import { runDirFor as familyRun } from "./supervisor"
 /**
  * onyx research: autoresearch on the user's machine.
  *
@@ -31,16 +28,6 @@ export { RESEARCH_USAGE } from "./usage"
 export async function research(args: string[]): Promise<number> {
   const [cmd, ...rest] = args
   switch (cmd) {
-    case "family-control": {
-      if (!rest[0] || !rest[1] || !rest[2] || process.env.ONYX_TASK) break
-      const run = familyRun(familyConfig(rest[0]))
-      try {
-        console.log(familyCommand(run, rest[1], rest[2]))
-        return 0
-      } finally {
-        run.close()
-      }
-    }
     case "vocabulary":
       if (!rest[0]) break
       await declare(rest[0])

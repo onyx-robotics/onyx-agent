@@ -127,8 +127,6 @@ Why: ${w.why}
 Your worktree is ${w.worktree}, a branch at commit ${w.baseCommit}, and your working directory.
 
 Time limit per experiment now: ${limitsText(w.limits)}.
-
-For comparable trials of one commit you can add --family <recipe.json> to experiment. A version 1 recipe such as {"version":1,"grid":{"rate":[0.1,0.2]},"seeds":[1,2],"repeats":2} schedules eight separate runs. Check that the endpoint consumes params and seed before using them. End the turn after submitting. Use onyx research family <id> inspect or export for individual evidence.
 ${w.gates ? `\nGated endpoints now:\n${w.gates}\n` : ""}${w.measurement ? `\nThis is a measurement hypothesis: you may change the measurement (${w.measurement.join(", ")}) as well as the editable paths.\n` : ""}${w.cited ? `\nIt builds on these insights:\n${w.cited}\n` : ""}${w.related ? `\nRelated insights from the knowledge graph (\`onyx research ask <id> "<question>"\` asks their author):\n${w.related}\n` : ""}`
 }
 
