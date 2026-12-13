@@ -140,6 +140,7 @@ export const graphSnapshotQuery = z.strictObject({
   to: z.number().int().min(0).optional(),
   x: z.string().min(1).max(200).optional(),
   y: z.string().min(1).max(200).optional(),
+  gridSize: z.union([z.literal(32), z.literal(64), z.literal(128)]).optional(),
   viewport: z
     .strictObject({
       xMin: z.number().finite(),
