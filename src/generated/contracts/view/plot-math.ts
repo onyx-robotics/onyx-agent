@@ -50,3 +50,12 @@ export function binOf(u: number | null, lo: number, hi: number, n: number): numb
   if (u === null || u < lo || u > hi) return null
   return Math.min(n - 1, Math.floor(((u - lo) / (hi - lo)) * n))
 }
+
+/** Keep boundaries fixed across pans. Sixteen base cells of slack let a
+ * client merge up to sixteen neighbors without shifting the grouping phase. */
+export function alignedGrid([lo, hi]: [number, number]): [number, number] {
+  const step = 2 ** Math.ceil(Math.log2((hi - lo) / (GRID_N - 16)))
+  const a = Math.floor(lo / (16 * step)) * 16 * step,
+    b = a + step * GRID_N
+  return Number.isFinite(a) && Number.isFinite(b) && a <= lo && b >= hi ? [a, b] : [lo, hi]
+}

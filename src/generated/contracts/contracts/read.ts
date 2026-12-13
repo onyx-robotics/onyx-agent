@@ -147,6 +147,10 @@ export const graphSnapshotQuery = z.strictObject({
       xMax: z.number().finite(),
       yMin: z.number().finite(),
       yMax: z.number().finite(),
+      /** Optional display bins across the aligned grid for a one-screen pan margin. */
+      pan: z
+        .strictObject({ x: z.number().int().min(1).max(128), y: z.number().int().min(1).max(128) })
+        .optional(),
     })
     .refine((v) => v.xMax >= v.xMin && v.yMax >= v.yMin, "viewport min must be <= max")
     .optional(),

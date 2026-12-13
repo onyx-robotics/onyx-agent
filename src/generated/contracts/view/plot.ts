@@ -381,6 +381,14 @@ export interface OutlierRows {
 
 /** Exact counts of the scope over an encoding: cells, marginals, coverage, outliers. */
 export interface GridResult extends PlotMeta {
+  /** Drawing only. Outside the exact viewport, keep sparse positions and
+   * aggregate sums of native cell indices, without item or facet metadata. */
+  pan?: {
+    cols: number
+    rows: number
+    cells: { ix: number[]; iy: number[]; n: number[]; sx: number[]; sy: number[] }
+    dots: { x: number[]; y: number[] }
+  }
   /** Exact requested region when the grid is aligned beyond the viewport. */
   clip?: { x: [number, number]; y: [number, number] }
   domain: { x: [number, number] | null; y: [number, number] | null }
