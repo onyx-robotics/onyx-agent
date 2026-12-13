@@ -89,6 +89,17 @@ export const siteRunsQuery = z.strictObject({
 })
 export type SiteRunsQueryInput = z.input<typeof siteRunsQuery>
 
+/** Page whole campaigns. The two live job slices can each introduce up to 500
+ * campaigns that have never run. A null id denotes unassigned work. */
+export const sitesCampaignUnitsQuery = z.strictObject({
+  offset: z.number().int().min(0).max(2_147_483_647).default(0),
+  limit: z.number().int().min(1).max(50).default(20),
+  active: z.array(uuid.nullable()).max(1000).default([]),
+  person: uuid.nullable().optional(),
+  campaigns: z.array(uuid.nullable()).max(50).optional(),
+})
+export type SitesCampaignUnitsQueryInput = z.input<typeof sitesCampaignUnitsQuery>
+
 export const sitesUsageQuery = z.object({
   hours: z.coerce
     .number()
