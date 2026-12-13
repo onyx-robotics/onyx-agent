@@ -330,6 +330,8 @@ export interface RunnerSyncResult {
   rejected: { index: number; id: string | null; attempt: number | null; reason: string }[]
   /** when to call again */
   nextInMs: number
+  /** Idle sites may interrupt the interval with an advisory wait. */
+  mayWait?: boolean
   /** how long without a successful sync before its jobs with retries left must stop */
   leaseMs: number
   /**
