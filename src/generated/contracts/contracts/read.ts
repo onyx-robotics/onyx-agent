@@ -89,6 +89,18 @@ export const siteRunsQuery = z.strictObject({
 })
 export type SiteRunsQueryInput = z.input<typeof siteRunsQuery>
 
+export const sitesUsageQuery = z.object({
+  hours: z.coerce
+    .number()
+    .pipe(z.union([z.literal(1), z.literal(24), z.literal(168), z.literal(720)]))
+    .optional(),
+  // Keep supporting the original day-based URLs.
+  days: z.coerce
+    .number()
+    .pipe(z.union([z.literal(1), z.literal(7), z.literal(30)]))
+    .default(1),
+})
+
 /**
  * Sites Semantic Zoom Level 0 (`GET /views/sites/fleet`): compact fleet snapshot + 1-min
  * `unit_busy_minute` utilization bins + queue aggregates + recent done.
@@ -136,6 +148,17 @@ export const graphSnapshotQuery = z.strictObject({
       yMax: z.number().finite(),
     })
     .refine((v) => v.xMax >= v.xMin && v.yMax >= v.yMin, "viewport min must be <= max")
+    .optional(),
+  logX: z.boolean().optional(),
+  logY: z.boolean().optional(),
+  inspect: z.boolean().optional(),
+  laneBins: z
+    .strictObject({
+      ids: z.array(uuid).min(1).max(128),
+      size: z.number().int().min(1).max(256),
+      lo: z.number().finite(),
+      hi: z.number().finite(),
+    })
     .optional(),
   lodThreshold: z.number().int().min(0).max(50_000).default(10_000),
   detailOnly: z.boolean().optional(),

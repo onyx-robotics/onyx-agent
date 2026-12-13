@@ -431,6 +431,8 @@ export interface OutlierRows {
 
 /** Exact counts of the scope over an encoding: cells, marginals, coverage, outliers. */
 export interface GridResult extends PlotMeta {
+  /** Exact requested region when the grid is aligned beyond the viewport. */
+  clip?: { x: [number, number]; y: [number, number] }
   domain: { x: [number, number] | null; y: [number, number] | null }
   /** cells across at its level */
   size: number
@@ -467,6 +469,10 @@ export interface GridResult extends PlotMeta {
  * no value left out; a metric with no direction: none).
  */
 export interface BestResult extends PlotMeta {
+  /** Graph projections report raw axis coordinates, including global order ranks. */
+  xField?: string
+  /** The bounded display polyline omitted intermediate records. */
+  reduced?: boolean
   records: OutlierRows
   ends: { key: string; end: number }[]
 }
