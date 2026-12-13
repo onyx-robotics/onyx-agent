@@ -6,7 +6,7 @@ import { join } from "node:path"
 import type { OnyxClient } from "../sdk"
 
 import { researchConfig } from "./config"
-import { git } from "./git"
+import { git, measurementOf } from "./git"
 import { rescore, rescoreJob } from "./rescore"
 import { RunDir, type RunState } from "./state"
 
@@ -172,6 +172,57 @@ test("rescore awaits ensureSite before requesting a client or submitting jobs", 
   })
   expect(code).toBe(0)
   expect(order).toEqual(["ensureSite:done", "sideClient"])
+
+  // Results already judged by this measurement can include private or
+  // archived records. Reading any of them would block unrelated new work.
+  const current = measurementOf(src, "HEAD", ["onyx/endpoints"])
+  const existing = new RunDir(join(repoRoot, ".onyx-research", "rescore-test"))
+  try {
+    for (const id of ["protected", "rescored", "new", "failed"]) {
+      existing.upsertResult({
+        id,
+        task: "worker",
+        endpoint: "bench.cpu",
+        commit: "base",
+        status: "ended",
+        outcome: id === "failed" ? "failed" : "succeeded",
+        metrics: {},
+        measurement: id === "rescored" || id === "failed" ? "older" : current,
+        ...(id === "new" ? { unscored: true as const } : {}),
+        logTail: id === "failed" ? "what it waited on failed" : "",
+        endedAt: 1,
+      })
+    }
+    existing.write("rescored.json", { rescored: [current] })
+  } finally {
+    existing.close()
+  }
+  const fetched: string[] = []
+  const submitted: string[] = []
+  const client = {
+    newId: () => "score",
+    getEntity: async (id: string) => {
+      fetched.push(id)
+      if (id !== "new") throw new Error("unexpected historical read: " + id)
+      return { name: "kept record", props: { endpoint: "bench.cpu" } }
+    },
+    submitJobs: async (jobs: { props: { scores: string } }[]) => {
+      submitted.push(...jobs.map((job) => job.props.scores))
+    },
+    jobsStatus: async (ids: string[]) => ({
+      jobs: ids.map((id) => ({ id, status: "ended", outcome: "succeeded", metrics: { score: 7 } })),
+    }),
+  }
+  for (let i = 0; i < 2; i++) {
+    const exit = await rescore(cfgPath, {
+      signIn: () => ({ url: "http://localhost:3000", token: "tok" }),
+      ensureSite: async () => ({ id: "site-1", slots: 2 }),
+      sideClient: async () => client as unknown as OnyxClient,
+    })
+    expect(exit).toBe(0)
+  }
+  expect(fetched).toEqual(["new"])
+  expect(submitted).toEqual(["new"])
 
   // A failure in ensureSite must reject rescore instead of floating as an unhandled promise
   await expect(

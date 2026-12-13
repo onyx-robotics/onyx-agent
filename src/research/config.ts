@@ -60,7 +60,7 @@ const endpoint = z.object({
    */
   site: z.boolean().default(false),
   /** how many experiments it runs at once */
-  capacity: z.number().int().min(1).max(64).default(1),
+  capacity: z.number().int().positive().default(1),
   /**
    * the time limit for each experiment on it, in seconds, as the run starts: a hard cutoff sent with
    * every experiment to the driver (`time_limit_s`). The user or the orchestrator can change it
@@ -135,9 +135,16 @@ export const researchConfig = z.object({
       ghost: z.string().min(1).optional(),
     })
     .default({}),
-  workers: z.number().int().min(1).max(64).default(2),
+  workers: z.number().int().positive().default(2),
   /** stop proposing after this long; what's running is let finish */
-  minutes: z.number().min(1).max(10_080).default(30),
+  minutes: z
+    .number()
+    .min(1)
+    .refine(
+      (minutes) => Number.isFinite(new Date(Date.now() + minutes * 60000).getTime()),
+      "deadline out of range"
+    )
+    .default(30),
 })
 export type ResearchConfig = z.infer<typeof researchConfig>
 

@@ -4,10 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { OnyxApiError, OnyxClient, type BatchJobStatus } from "../sdk"
+import { OnyxApiError, OnyxClient, uuidv7, type BatchJobStatus } from "../sdk"
 
 import { researchConfig, type LoadedConfig } from "./config"
 import { git } from "./git"
+import { boardText } from "./tools"
+import { familyRecipe, openFamily } from "./family"
+import type { StageJob } from "./stages"
 import { RunDir, type RunState, type WorkerState } from "./state"
 import {
   backpressure,
@@ -143,6 +146,50 @@ function runWithExperimentsOut(cancel?: () => never, more: Record<string, unknow
   } as unknown as OnyxClient
   return { sup: new Supervisor(cfg, run, { onyx }), cancelled }
 }
+
+test("the board distinguishes held capacity from spare slots and preserves results across measurements", () => {
+  const { sup } = runWithExperimentsOut()
+  const run = sup["run"],
+    cfg = sup["cfg"]
+  try {
+    cfg.workers = 128
+    sup["state"].deadline = Date.now() + 60000
+    sup["siteSlots"] = 1
+    sup["save"]()
+    run.write("board.json", { tracks: [], hypotheses: [] })
+    run.write("workers/w1/pending.json", ["a", "b"])
+    for (const [id, measurement, score, kind] of [
+      ["a1", "first", 1, "measure"],
+      ["b2", "second", 2, "measure"],
+      ["ab", "first", 91, "diagnose"],
+    ] as const)
+      run.upsertResult({
+        id,
+        task: "w1",
+        endpoint: "t.bench",
+        commit: id,
+        status: "ended",
+        outcome: "succeeded",
+        measurement,
+        metrics: { "t.score": score },
+        logTail: "not a metric",
+        kind,
+        endedAt: 1,
+      })
+    expect(sup["units"]()[0]!.free).toBe(0)
+    const blocked = boardText(run, cfg)
+    expect(blocked).toContain("t.bench 2 in flight for 1 at once")
+    expect(blocked).not.toContain("slots will sit idle")
+    expect(blocked).toContain("experiment a1")
+    expect(blocked).toContain("experiment b2")
+    expect(blocked).not.toContain("experiment ab")
+    run.write("workers/w1/pending.json", [])
+    expect(sup["units"]()[0]!.free).toBe(128)
+    expect(boardText(run, cfg)).toContain("128 slots will sit idle")
+  } finally {
+    run.close()
+  }
+})
 
 test("a run that ends cancels the experiments it still has out; the deadline alone doesn't", async () => {
   const { sup, cancelled } = runWithExperimentsOut()
@@ -364,7 +411,14 @@ test("a sweep batches 100 experiments, their scores and a gate into one status r
             unitId: null,
             startedAt: null,
             endedAt: null,
-            folded: true,
+            folded: false,
+            research: {
+              endpoint: "t.bench",
+              git_sha: "c0ffee1234",
+              kind: "measure",
+              gate_run: gateRunId,
+              gate_on: "t.sim",
+            },
             metrics: {},
             manifestLocator: null,
             refs: [],
@@ -382,6 +436,7 @@ test("a sweep batches 100 experiments, their scores and a gate into one status r
             startedAt: null,
             endedAt: null,
             folded: true,
+            research: {},
             metrics: { "t.score": 42.5 },
             manifestLocator: null,
             refs: [],
@@ -399,6 +454,7 @@ test("a sweep batches 100 experiments, their scores and a gate into one status r
             startedAt: null,
             endedAt: null,
             folded: true,
+            research: {},
             metrics: {},
             manifestLocator: null,
             refs: [],
@@ -457,10 +513,8 @@ test("a sweep batches 100 experiments, their scores and a gate into one status r
       (c) => c.path.startsWith("/jobs/") && c.method === "GET" && !c.path.endsWith("/files")
     )
   ).toHaveLength(0)
-  // Only ONE getEntity (for the finished experiment's props); zero for scoringId or gateRunId!
-  expect(httpCalls.filter((c) => c.path.startsWith("/entities/"))).toEqual([
-    { method: "GET", path: `/entities/${pendingIds[0]}` },
-  ])
+  expect(httpCalls).toEqual([{ method: "POST", path: "/jobs/status" }])
+  expect(run.getResult(pendingIds[0]!)?.commit).toBe("c0ffee1234")
   const saved = run.getResult(pendingIds[0]!)
   expect(saved).toMatchObject({
     id: pendingIds[0],
@@ -782,7 +836,6 @@ test("startWorker fails cleanly with explicit error/event when stacked base_comm
 
     const taskId = "01a20000-0000-7000-8000-00000000ba5e"
     sup["hold"](taskId, { attempt: 1, unit: "worker-1" })
-    sup["slots"].set("worker-1", taskId)
 
     await expect(
       sup["startWorker"]({
@@ -801,7 +854,7 @@ test("startWorker fails cleanly with explicit error/event when stacked base_comm
 
     expect(agentCalled).toBe(false)
     expect(sup["state"].workers[taskId]).toBeUndefined()
-    expect(sup["slots"].has("worker-1")).toBe(false)
+    expect(sup["running"].get("worker-1")).toBe(0)
     const events = run.recentEvents(10, "worker_failed")
     expect(events).toHaveLength(1)
     expect(events[0]!.task).toBe(taskId)
@@ -887,6 +940,85 @@ test("wakeVarop preserves unseen, turnNotes, and inbox messages on non-abort fai
     expect(existsSync(run.path("inbox", "steer-1.md"))).toBe(true)
     expect(readFileSync(run.path("inbox", "steer-1.md"), "utf8")).toBe("try quantization")
     expect(run.state().unseen).toEqual(["task-1"])
+  } finally {
+    run.close()
+  }
+})
+
+test("only acknowledged ends leave the journal, including after restart", async () => {
+  const { sup } = runWithExperimentsOut()
+  for (const id of ["a", "b", "c"]) {
+    sup["hold"](id, { attempt: 1, unit: "workers" })
+    sup["end"](id, "succeeded")
+  }
+  const sent = sup["outbox"].splice(0, 2)
+  sup["acknowledge"](sent, [{ index: 1, reason: "try again" }])
+  expect(sup["heldList"]().map((h) => h.id)).toEqual(["b", "c"])
+  const resumed = new Supervisor(sup["cfg"], sup["run"])
+  await resumed["resume"]()
+  expect(resumed["outbox"].map((r) => r.id)).toEqual(["b", "c"])
+  sup["run"].close()
+})
+
+test("128 waiting families share endpoint capacity even across a lost acknowledgement", async () => {
+  const assignments = new Map<string, Set<string>>()
+  const calls: string[] = []
+  const { sup } = runWithExperimentsOut(undefined, {
+    submitJobs: async (batch: StageJob[]) => {
+      for (const item of batch) {
+        const family = String(item.props.family)
+        calls.push(item.id)
+        if (!assignments.has(family)) assignments.set(family, new Set())
+        assignments.get(family)!.add(item.id)
+      }
+      if (calls.length === batch.length) throw new Error("reply lost after commit")
+      return { jobs: batch.map(({ id }) => ({ id, duplicate: false })) }
+    },
+  })
+  const run = sup["run"],
+    state = sup["state"]
+  try {
+    state.deadline = Date.now() + 60000
+    const template = state.workers.w1!
+    const ep = { ...sup["cfg"].endpoints[0]!, site: true, capacity: 64 }
+    const families = []
+    for (let i = 0; i < 128; i++) {
+      const task = "w" + (i + 1)
+      state.workers[task] = { ...template, task }
+      run.write(`workers/${task}/pending.json`, [])
+      const family = openFamily(
+        run,
+        task,
+        {
+          id: uuidv7(),
+          endpoint: ep,
+          name: "shared",
+          remote: "r",
+          branch: "main",
+          commit: "trial",
+          scorer: "approved",
+          props: { measurement: "m" },
+          timeLimits: {},
+          newId: uuidv7,
+        },
+        familyRecipe.parse({ version: 1, seeds: [1, 2, 3, 4, 5, 6, 7, 8] }),
+        [ep]
+      )
+      families.push(family.id)
+    }
+    // Stop at each reconciliation boundary. The first reservation is still
+    // outstanding even while its acknowledgement is being recovered.
+    sup["resultsReady"].wait = async () => {
+      sup["stopping"] = true
+    }
+    for (let sweep = 0; sweep < 2; sweep++) {
+      sup["stopping"] = false
+      await sup["waitingLoop"]()
+      expect(assignments.size).toBe(128)
+      expect(families.every((id) => assignments.get(id)?.size === 1)).toBe(true)
+      expect(calls.length).toBe(128 + sweep)
+    }
+    expect(calls[128]).toBe(calls[0])
   } finally {
     run.close()
   }

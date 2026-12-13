@@ -1,3 +1,6 @@
+import { familyCommand } from "./family"
+import { loadConfig as familyConfig } from "./config"
+import { runDirFor as familyRun } from "./supervisor"
 /**
  * onyx research: autoresearch on the user's machine.
  *
@@ -28,6 +31,16 @@ export { RESEARCH_USAGE } from "./usage"
 export async function research(args: string[]): Promise<number> {
   const [cmd, ...rest] = args
   switch (cmd) {
+    case "family-control": {
+      if (!rest[0] || !rest[1] || !rest[2] || process.env.ONYX_TASK) break
+      const run = familyRun(familyConfig(rest[0]))
+      try {
+        console.log(familyCommand(run, rest[1], rest[2]))
+        return 0
+      } finally {
+        run.close()
+      }
+    }
     case "vocabulary":
       if (!rest[0]) break
       await declare(rest[0])
@@ -41,7 +54,11 @@ export async function research(args: string[]): Promise<number> {
       // run again, it resumes the run; --minutes gives it that much more time to propose
       const i = rest.indexOf("--minutes")
       const minutes = i > 0 ? Number(rest[i + 1]) : undefined
-      if (minutes !== undefined && !(minutes > 0)) break
+      if (
+        minutes !== undefined &&
+        (!(minutes > 0) || !Number.isFinite(new Date(Date.now() + minutes * 60000).getTime()))
+      )
+        break
       await runResearch(rest[0], { minutes })
       return 0
     }

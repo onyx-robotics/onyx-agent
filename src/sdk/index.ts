@@ -899,3 +899,47 @@ export class BatchBuilder {
     return results
   }
 }
+
+/** Expand stored records lazily. Each page is authorized and signed by the
+ * server just before use. Direct file listings remain usable with older APIs. */
+export async function* recordFiles(
+  client: OnyxClient,
+  job: string,
+  listing: JobFiles
+): AsyncGenerator<JobFiles["files"][number]> {
+  const manifest = listing.files.find(
+    (f) => f.stored && f.path === "_onyx/manifest.json" && f.contentHash
+  )
+  const hash = manifest?.contentHash
+  if (!hash || !/^[a-f0-9]{64}$/.test(hash)) {
+    yield* listing.files
+    return
+  }
+  const seen = new Set<string>()
+  let offset = 0
+  for (;;) {
+    const page: JobFiles & { nextOffset?: number | null } = await client.request(
+      "GET",
+      `/jobs/${job}/files?manifest=${hash}&offset=${offset}`
+    )
+    // Earlier APIs can ignore unknown query parameters and return the listing again.
+    if (page.nextOffset === undefined && offset === 0) {
+      yield* listing.files
+      return
+    }
+    for (const file of page.files) {
+      if (seen.has(file.path)) continue
+      seen.add(file.path)
+      yield file
+    }
+    if (page.nextOffset === null) break
+    if (
+      page.nextOffset === undefined ||
+      !Number.isSafeInteger(page.nextOffset) ||
+      page.nextOffset <= offset
+    )
+      throw new Error("Invalid stored record cursor")
+    offset = page.nextOffset
+  }
+  for (const file of listing.files) if (file !== manifest && !seen.has(file.path)) yield file
+}

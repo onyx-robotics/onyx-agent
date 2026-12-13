@@ -94,6 +94,7 @@ export type SiteRunsQueryInput = z.input<typeof siteRunsQuery>
  * `unit_busy_minute` utilization bins + queue aggregates + recent done.
  */
 export const sitesFleetQuery = z.object({
+  format: z.literal("sections").optional(),
   minutes: z.coerce.number().int().min(1).max(1440).default(60),
   since: z.string().max(128).optional(),
 })
@@ -136,7 +137,8 @@ export const graphSnapshotQuery = z.strictObject({
     })
     .refine((v) => v.xMax >= v.xMin && v.yMax >= v.yMin, "viewport min must be <= max")
     .optional(),
-  lodThreshold: z.number().int().min(0).max(50_000).default(2500),
+  lodThreshold: z.number().int().min(0).max(50_000).default(10_000),
+  detailOnly: z.boolean().optional(),
 })
 export type GraphSnapshotQueryInput = z.input<typeof graphSnapshotQuery>
 

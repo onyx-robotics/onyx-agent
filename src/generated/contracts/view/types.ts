@@ -302,6 +302,8 @@ export interface FacetDeltaMessage {
   /** `${txid}:${seq}`: unique per message (seq counts the transaction's messages) */
   id: string
   txid: string
+  /** A commit hint for signal-only consumers. Carries no rows or IDs. */
+  signal?: true
   rows?: FacetDeltaRow[]
   /** values that first appeared in this transaction and that these rows carry: [id, dim] */
   nv?: [number, number][]
