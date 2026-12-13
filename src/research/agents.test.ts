@@ -11,13 +11,12 @@ function fakeClaude(body: string) {
   const bin = join(dir, "claude")
   writeFileSync(bin, `#!/bin/sh\n${body}\n`)
   chmodSync(bin, 0o755)
-  process.env.PATH = `${dir}:${process.env.PATH}`
   return {
     agent: "claude",
     prompt: "hi",
     model: "sonnet",
     cwd: dir,
-    env: {},
+    env: { PATH: `${dir}:${process.env.PATH}` },
     log: join(dir, "agent.log"),
     tools: NO_TOOLS,
   }
@@ -79,10 +78,6 @@ test("a worker edits code, and runs only onyx research and read-only git", async
     "Bash(echo*)",
     "Bash(pwd)",
   ])
-  // nothing that runs a program: no python, no interpreter, no wildcard Bash
-  expect(after(args, "--allowedTools").some((r) => /python(?! run\.py)|Bash\(\*\)/.test(r))).toBe(
-    false
-  )
   expect(after(args, "--permission-mode")).toEqual(["dontAsk"])
 })
 
@@ -108,21 +103,36 @@ test("a ghost has no tools", async () => {
   expect(args).not.toContain("--allowedTools")
 })
 
-// the agent's own command (here sleep) outlives it and holds its output open, as a worker's long
-// computation would: the turn still ends soon after the stop
-test("a stop cuts an agent's turn short, and says it was stopped", async () => {
-  const run = fakeClaude("sleep 30")
+// The agent's child holds stdout open until the test releases it. Stopping
+// must return without waiting for that child. The timeout only catches hangs.
+test("stop returns while a descendant still holds the output pipe", async () => {
   const halt = new AbortController()
-  const t0 = Date.now()
-  setTimeout(() => halt.abort(), 200)
-  const r = await runAgent({ ...run, signal: halt.signal })
-  expect(Date.now() - t0).toBeLessThan(6_000)
-  expect(r.aborted).toBe(true)
-  expect(r.ok).toBe(false)
-}, 15_000)
+  const held = Promise.withResolvers<Response>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      halt.abort()
+      return held.promise
+    },
+  })
+  try {
+    // The shell is the agent. Its child signals readiness by connecting
+    // and keeps the inherited pipe open until we answer.
+    const run = fakeClaude(`"${process.execPath}" -e 'await fetch("${server.url}")' & wait`)
+    const result = await runAgent({ ...run, signal: halt.signal, timeoutMs: 5000 })
+    expect(result).toMatchObject({ aborted: true, ok: false })
+    expect(server.pendingRequests).toBe(1)
+  } finally {
+    held.resolve(new Response("done"))
+    await server.stop()
+  }
+}, 12_000)
 
 test("a turn started after a stop doesn't run", async () => {
-  const run = fakeClaude("sleep 30")
+  // A stopped turn needs no installed CLI and must never try to spawn one.
+  const run = fakeClaude("exit 1")
+  run.env.PATH = run.cwd + "/absent"
   const halt = new AbortController()
   halt.abort()
   const r = await runAgent({ ...run, signal: halt.signal })

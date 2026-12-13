@@ -128,6 +128,7 @@ export interface AgentTurn {
 export const AGENT_CLIS: Record<string, AgentCli> = { claude, codex }
 
 export async function runAgent(a: AgentRun): Promise<AgentResult> {
+  if (a.signal?.aborted) return { session: null, text: "", ok: false, aborted: true, denied: [] }
   const cli = AGENT_CLIS[a.agent]
   if (!cli)
     throw new Error(`no coding agent ${a.agent}: one of ${Object.keys(AGENT_CLIS).join(", ")}`)

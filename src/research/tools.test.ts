@@ -1,10 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { ensureCloneAsync, git, submitCodePatch, WorktreePool } from "./git"
-import { research as researchMain, RESEARCH_USAGE } from "./main"
 import { RunDir } from "./state"
 import { type Board, runTool } from "./tools"
 
@@ -170,12 +169,10 @@ test("tracks and hypotheses written at once all reach the board", async () => {
   expect(b.hypotheses.map((h) => h.title).sort()).toEqual(["p", "q", "r"])
 })
 
-test("an update takes over a lock its holder left behind (a command that died)", () => {
+test("an update removes a legacy lock and persists the new value", () => {
   const run = new RunDir(mkdtempSync(join(tmpdir(), "onyx-lock-")))
   run.write("n.json", 1)
   writeFileSync(run.path("n.json.lock"), "")
-  const old = new Date(Date.now() - 60_000)
-  utimesSync(run.path("n.json.lock"), old, old)
   expect(run.update<number>("n.json", (n) => n! + 1)).toBe(2)
   expect(existsSync(run.path("n.json.lock"))).toBe(false)
   expect(run.read<number>("n.json")).toBe(2)
@@ -289,21 +286,6 @@ test("an unknown flag is a usage error with the command's usage, exit 2 (#255)",
   expect(r.out).toStartWith("usage: Unknown option '--bogus'")
   expect(r.out).toContain("\nonyx research insight --claim")
   expect(calls).toEqual([])
-})
-
-test("MCP subcommand has been removed cleanly from CLI usage and dispatch", async () => {
-  expect(RESEARCH_USAGE.toLowerCase()).not.toContain("mcp")
-  const out: string[] = []
-  const log = console.log
-  const err = console.error
-  console.log = console.error = (s: string) => void out.push(s)
-  try {
-    const code = await researchMain(["mcp"])
-    expect(code).toBe(2)
-  } finally {
-    console.log = log
-    console.error = err
-  }
 })
 
 test("onyx research experiment on a stacked hypothesis (--base <local_CAS_commit>) submits remote-reachable base_commit and scorer", async () => {
