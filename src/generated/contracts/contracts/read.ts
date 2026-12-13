@@ -163,6 +163,8 @@ export const graphSnapshotQuery = z.strictObject({
     .optional(),
   lodThreshold: z.number().int().min(0).max(50_000).default(10_000),
   detailOnly: z.boolean().optional(),
+  /** Omit rich summaries. Without a campaign, return compact options and select the first. */
+  campaignOnly: z.boolean().optional(),
 })
 export type GraphSnapshotQueryInput = z.input<typeof graphSnapshotQuery>
 
