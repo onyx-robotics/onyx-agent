@@ -143,7 +143,7 @@ function runWithExperimentsOut(cancel?: () => never, more: Record<string, unknow
     runnerSync: async () => ({ assign: [], cancel: [], stale: [], rejected: [], nextInMs: 1000 }),
     ...more,
   } as unknown as OnyxClient
-  return { sup: new Supervisor(cfg, run, { onyx }), cancelled }
+  return { sup: new Supervisor(cfg, run, { onyx }), run, cfg, onyx, cancelled }
 }
 
 test("the board distinguishes held capacity from spare slots and preserves results across measurements", () => {
@@ -961,7 +961,7 @@ test("only acknowledged ends leave the journal, including after restart", async 
 
 test("a worker resumes once with both experiments even if the turn acknowledgement is lost", async () => {
   const sent: StageJob[] = []
-  const { sup } = runWithExperimentsOut(undefined, {
+  const { sup, run, cfg, onyx } = runWithExperimentsOut(undefined, {
     newId: uuidv7,
     related: async () => ({ results: [] }),
     submitJobs: async (jobs: StageJob[]) => {
@@ -970,47 +970,47 @@ test("a worker resumes once with both experiments even if the turn acknowledgeme
       return { jobs: jobs.map(({ id }) => ({ id, duplicate: true })) }
     },
   })
-  const run = sup["run"]
-  const sweep = async (s: Supervisor) => {
-    s["resultsReady"].wait = async () => {
-      s["stopping"] = true
-    }
-    s["stopping"] = false
-    await s["waitingLoop"]()
-  }
-  try {
-    const state = sup["state"]
-    state.deadline = Date.now() + 60_000
-    state.workers.w1!.title = "fixture"
-    sup["save"]()
-    const result = (id: string, score: number) => ({
+  const score = (id: string, value: number) =>
+    run.upsertResult({
       id,
       task: "w1",
       endpoint: "t.bench",
       commit: "abc",
       status: "ended",
       outcome: "succeeded",
-      metrics: { "t.score": score },
+      metrics: { "t.score": value },
       logTail: "",
       endedAt: 1,
     })
-    state.results["exp-ended"] = result("exp-ended", 11)
-    await sweep(sup)
-    expect(sent).toHaveLength(0)
-    state.results["exp-out"] = result("exp-out", 23)
-    await sweep(sup)
+  try {
+    await sup.queueReadyTurns()
+    expect(sent).toEqual([])
+    run.upsertWorker({ ...run.getWorker("w1")!, title: "fixture" })
+    score("exp-ended", 11)
+    score("exp-out", 23)
+    await new Supervisor(cfg, run, { onyx }).queueReadyTurns()
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({ type: "worker_task", props: { continues: "w1" } })
-    const resumed = new Supervisor(sup["cfg"], run, { onyx: sup["onyx"] })
-    await sweep(resumed)
-    expect(sent.map((j) => j.id)).toEqual([sent[0]!.id, sent[0]!.id])
-    const worker = run.getWorker("w1")!
-    expect(worker.experiments).toEqual(["exp-ended", "exp-out"])
-    expect(worker.nextPrompt).toContain("t.score=11")
-    expect(worker.nextPrompt).toContain("t.score=23")
-    expect(worker.submitted).toBe(true)
-    expect(run.read<string[]>("workers/w1/pending.json")).toEqual([])
   } finally {
     run.close()
+  }
+
+  const reopened = new RunDir(run.dir)
+  try {
+    const resumed = new Supervisor(cfg, reopened, { onyx })
+    await resumed.queueReadyTurns()
+    await resumed.queueReadyTurns() // After acknowledgement another sweep must do nothing.
+    expect(sent.map((j) => j.id)).toEqual([sent[0]!.id, sent[0]!.id])
+    const worker = reopened.getWorker("w1")!
+    expect(worker).toMatchObject({
+      experiments: ["exp-ended", "exp-out"],
+      turnJob: sent[0]!.id,
+      submitted: true,
+    })
+    expect(worker.nextPrompt).toContain("t.score=11")
+    expect(worker.nextPrompt).toContain("t.score=23")
+    expect(reopened.read<string[]>("workers/w1/pending.json")).toEqual([])
+  } finally {
+    reopened.close()
   }
 })

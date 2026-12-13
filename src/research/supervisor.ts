@@ -1311,52 +1311,53 @@ export class Supervisor {
     this.log(`worker ${short(task)} ${outcome} after ${w.experiments.length} experiments`)
   }
 
-  /**
-   * Workers waiting on experiments: once all of theirs have ended, the next turn (with their
-   * results) goes in the queue (queueTurn). One that couldn't be sent is sent again.
-   */
   private async waitingLoop() {
     while (!this.done()) {
-      for (const w of Object.values(this.state.workers)) {
-        if (w.phase === "queued" && !w.submitted) {
-          await this.queueTurn(w).catch((e: Error) =>
-            this.log(`worker ${short(w.task)}: queueing its next turn: ${e.message}`)
-          )
-          continue
-        }
-        if (w.phase !== "waiting") continue
-        const pending = this.pendingOf(w.task)
-        if (!pending.every((id) => this.state.results[id])) continue
-        const digest = pending.map((id) => this.describe(this.state.results[id]!)).join("\n\n")
-        // the graph as it is now: what others (and earlier runs) have learned since this worker began
-        const related = await relatedText(this.onyx, {
-          q: `${w.title ?? ""}\n${digest.slice(0, 1500)}`,
-          types: ["note"],
-          limit: RELATED_ON_RESUME,
-        }).catch(() => "")
-        const next = this.past()
-          ? "The run's time is up: record your insights and finish now."
-          : "Read the log and the files (open the images), record what this result teaches as insights now, then decide: iterate until the hypothesis is answered, or finish if it is."
-        w.nextPrompt = `Your experiment${pending.length === 1 ? " has" : "s have"} ended.\n\n${digest}\n\nTime limit per experiment now: ${limitsText(timeLimits(this.run, this.cfg))}.\n\n${
-          related
-            ? `Insights in the knowledge graph related to your work now, other workers' included (\`onyx research ask <id> "<question>"\` asks their author):\n${related}\n\n`
-            : ""
-        }${next}`
-        w.phase = "queued"
-        w.queuedSince = Date.now()
-        w.pending = []
-        for (const id of pending) w.experiments.push(id)
-        w.turnJob = this.onyx.newId()
-        w.submitted = false
-        this.run.store.immediate(() => {
-          this.saveWorker(w)
-          this.run.write(`workers/${w.task}/pending.json`, [])
-        })
+      await this.queueReadyTurns()
+      await this.resultsReady.wait(2000)
+    }
+  }
+
+  /** Queue workers whose results are ready and resend any unacknowledged turns. */
+  async queueReadyTurns() {
+    for (const w of Object.values(this.state.workers)) {
+      if (w.phase === "queued" && !w.submitted) {
         await this.queueTurn(w).catch((e: Error) =>
           this.log(`worker ${short(w.task)}: queueing its next turn: ${e.message}`)
         )
+        continue
       }
-      await this.resultsReady.wait(2000)
+      if (w.phase !== "waiting") continue
+      const pending = this.pendingOf(w.task)
+      if (!pending.every((id) => this.state.results[id])) continue
+      const digest = pending.map((id) => this.describe(this.state.results[id]!)).join("\n\n")
+      // the graph as it is now: what others (and earlier runs) have learned since this worker began
+      const related = await relatedText(this.onyx, {
+        q: `${w.title ?? ""}\n${digest.slice(0, 1500)}`,
+        types: ["note"],
+        limit: RELATED_ON_RESUME,
+      }).catch(() => "")
+      const next = this.past()
+        ? "The run's time is up: record your insights and finish now."
+        : "Read the log and the files (open the images), record what this result teaches as insights now, then decide: iterate until the hypothesis is answered, or finish if it is."
+      w.nextPrompt = `Your experiment${pending.length === 1 ? " has" : "s have"} ended.\n\n${digest}\n\nTime limit per experiment now: ${limitsText(timeLimits(this.run, this.cfg))}.\n\n${
+        related
+          ? `Insights in the knowledge graph related to your work now, other workers' included (\`onyx research ask <id> "<question>"\` asks their author):\n${related}\n\n`
+          : ""
+      }${next}`
+      w.phase = "queued"
+      w.queuedSince = Date.now()
+      w.pending = []
+      for (const id of pending) w.experiments.push(id)
+      w.turnJob = this.onyx.newId()
+      w.submitted = false
+      this.run.store.immediate(() => {
+        this.saveWorker(w)
+        this.run.write(`workers/${w.task}/pending.json`, [])
+      })
+      await this.queueTurn(w).catch((e: Error) =>
+        this.log(`worker ${short(w.task)}: queueing its next turn: ${e.message}`)
+      )
     }
   }
 
