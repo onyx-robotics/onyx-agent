@@ -218,6 +218,11 @@ if ! "$new" help >/dev/null 2>&1; then
   if [ -n "$had" ]; then fail "the new onyx doesn't run on this machine: the one in $dir is left as it was"
   else fail "the onyx downloaded ($bin) doesn't run on this machine: nothing was installed"; fi
 fi
+# The public main branch can have this installer while the previous release
+# is still latest. Check the setup interface before replacing a working CLI.
+if [ "$setup" = 1 ] && ! "$new" help setup 2>/dev/null | grep -q -- '--role'; then
+  fail "the downloaded CLI does not support setup --role yet. Nothing was installed. Try again when the new release is available."
+fi
 mv -f "$new" "$dir/onyx"
 echo "  onyx          $(short "$dir/onyx")"
 

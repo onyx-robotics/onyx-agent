@@ -29,14 +29,14 @@ function exe(path: string, text: string) {
  * as told for `help` and `setup`), and a PATH with a curl that copies from that release and a uv
  * that installs nothing.
  */
-function machine(o: { help?: number; setup?: number; old?: boolean } = {}) {
+function machine(o: { help?: number; setup?: number; old?: boolean; legacy?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "onyx-install-"))
   const home = join(root, "home")
   const bin = join(root, "bin")
   const release = join(root, "release")
   for (const d of [home, bin, release]) mkdirSync(d)
   const log = join(root, "asked.log")
-  const onyx = `#!/bin/sh\n# the new onyx\necho "onyx $*" >> "${log}"\ncase "$1" in\n  help) exit ${o.help ?? 0} ;;\n  setup) exit ${o.setup ?? 0} ;;\nesac\nexit 0\n`
+  const onyx = `#!/bin/sh\n# the new onyx\necho "onyx $*" >> "${log}"\ncase "$1" in\n  help) echo "onyx setup ${o.legacy ? "" : "--role"}"; exit ${o.help ?? 0} ;;\n  setup) exit ${o.setup ?? 0} ;;\nesac\nexit 0\n`
   const sum = createHash("sha256").update(onyx).digest("hex")
   const names = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"].map((n) => `onyx-${n}`)
   for (const n of names) writeFileSync(join(release, n), onyx)
@@ -114,6 +114,15 @@ test("a new onyx that doesn't run here leaves the old one as it was", async () =
   const fresh = machine({ help: 1 })
   expect((await fresh.install(["--role", "research"])).code).not.toBe(0)
   expect(existsSync(fresh.installed)).toBe(false)
+})
+
+test("during release an older binary cannot replace an installation or start setup", async () => {
+  const m = machine({ legacy: true, old: true })
+  const r = await m.install(["--role", "site"])
+  expect(r.code).not.toBe(0)
+  expect(readFileSync(m.installed, "utf8")).toBe(OLD)
+  expect(m.asked()).not.toContain("uv tool install")
+  expect(m.asked()).not.toContain("onyx setup")
 })
 
 test("a download cut short runs nothing", async () => {
