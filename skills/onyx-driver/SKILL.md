@@ -9,11 +9,12 @@ A **driver** makes a system something experiments can run on. It takes a job (a 
 
 A driver doesn't judge. What an experiment is scored by is the research project's scorer, a program that reads the record, written by someone who never sees this system's code. So don't ask the user what to measure: ask what the system can do and what it gives back.
 
-Three things are the user's, never yours:
+Four things are the user's, never yours:
 
 - **Committing.** You may write and edit the driver's files. The user commits them (and pushes, where the site is another machine), or tells you to.
 - **Installing and updating.** `onyx site driver install` and `onyx site driver update` are a person's to run. Never run them, and never pass `--yes`.
 - **Adding a repository to a site** (`onyx site repo add`). The same.
+- **Their own files.** Everything outside the driver's folder (their scripts, their config, the limits in it) is theirs. Change it only after asking, with what and why, in the step 2 message. Never lower, raise or remove a limit in their files, not even for one test and put back after: on hardware that's the one thing that must not move. To test a limit, set one in the driver's own `[config]` for a `try`, or send a job that asks for more than it allows.
 
 `contract.md`, beside this file, is the reference: every call, a job's folders, `driver.toml`, the commands. Read it once at the start. Use the `onyx` skill for the rest of the CLI.
 
@@ -56,7 +57,8 @@ A driver never scores: scoring is a program of the research project's that reads
 The user is waiting while you work. Most of the time a driver takes goes into a slow loop: change something, run a whole job, wait, find the next mistake. Stay out of it:
 
 - **Wrap what already works.** However the user runs an experiment by hand today (a script, a launch command, a checklist) is most of the driver. Find it first.
-- **Ask early, all at once.** The questions only the user can answer go to them in one message, while you keep reading.
+- **Say something within seconds.** Before reading anything, tell the user what you'll do and about how long. Then a line at each step.
+- **Don't stop for a question that has a default.** Where the driver goes, what the site follows, what a first job does: take the default, say which, and keep working. A change of mind later costs a moved folder. Stop only for what only the user can answer, and what could disturb something of theirs, and send those in one message, early.
 - **Start what's slow first**: a build, a simulator coming up. Time one cycle of the system by hand before writing anything: it's the time limit, and the "how long" of the guide.
 - **Smallest thing that runs, then grow.** First one job, end to end. Only then the checks on a request, the limits, the guide.
 - **Test a piece in seconds.** `onyx site driver health` starts the driver and asks its health, with no job: get that right first. A whole job through `try` is for when the pieces work.
@@ -92,23 +94,29 @@ Send the user one message, and carry on unless they object:
 
 ## 3. Create it
 
-**First ask the user where the driver should live.** It's their repository and their layout, so this one is always asked, never assumed. Say what you found and offer what fits:
+**Put it in the default place, say where, and carry on.** Don't wait for an answer:
 
-- **With the system's own code**: a folder of the repository that holds the system's software. Good when one team owns both.
-- **In a repository the org keeps for its drivers**: a folder each. Ask for it, or look for one (`onyx site driver list` shows where installed drivers came from).
-- **In a repository of its own**: `~/onyx-drivers/<name>`, made for it. Good when there's nowhere else yet.
+- **In the system's own repository** (where you are, when it holds the system's software): `onyx/<name>/`.
+- **Elsewhere**: `~/onyx-drivers/<name>`, a repository made for it.
+- **The site follows the repository's main branch.** Pinning a site to a tag or a commit is the user's later, when they want it.
 
-Ask in the same message for the folder inside the repository if they care (`drivers/<name>`, `onyx/<name>`), and how they version it: which branch a site should follow, or whether they pin sites to tags or commits. Don't impose any of it.
+Ask only where something says otherwise: a repository the org already keeps drivers in (`onyx site driver list` shows where installed ones came from), or a layout of theirs that has a place for it. If the user names another place, move the folder; nothing is committed yet.
 
 Then create it there:
 
 ```bash
-onyx site driver new <name> --type <namespace>.<what it is> --run "<the command that works by hand>" [--dir <the folder it goes in>]
+onyx site driver new <name> --type <namespace>.<what it is> --run "<the command that works by hand>" --dir onyx
 ```
+
+Run it **from the folder the command runs from by hand**:
 
 - **`<name>`**: lowercase letters, digits and `_`. It becomes `name` in `driver.toml`, which is what a site calls the driver.
 - **`--type`**: the unit type experiments ask for, `<namespace>.<name>`, an asset type in the org's registry (`onyx registry show types`): reuse one that fits. A new one needs no pack: the site adds it when the driver is installed, named by `label` in `driver.toml`, so write a `label` a person would recognise.
-- **`--run`**: the command that runs an experiment by hand today, from step 1. Left out, the driver runs a made-up job, which is fine for a first try before anything real is connected.
+- **`--run`**: the command that runs an experiment by hand today, from step 1. Left out, the driver runs a made-up job, which is fine for a first try before anything real is connected. With it, `driver new` records what the command needs on this machine, since an installed driver has only its own folder, never the rest of its repository:
+  - **`system_dir`** in `[config]`: the folder you ran it from. A job that brings no commit runs the command there, as by hand; one that brings a commit runs in the commit's files.
+  - **`python`** in `[driver]`: a `.venv` (or `venv`) found there or at the repository's top, so the driver and a command that starts with `python` use the system's own libraries (`pyserial`, a vendor SDK). `--python <path>` names another. With neither, it's onyx-site's own Python, which has none of them.
+
+  So don't write a helper to reach the system's libraries, and don't rewrite `run()` to find the system's files: start from what it wrote, and change `COMMAND` and the params it passes.
 - **`--dir`**: the folder the driver's folder is made in. Left out, it's the folder you're in when that's in a git repository, else `~/onyx-drivers`.
 
 It writes `<name>/`: `driver.toml`, `driver.py` (the class, about twenty lines around the command), `guide.md` and two sample jobs. It runs as written. What makes a folder a driver is its `driver.toml`: a site checks for it on every install and update.
@@ -126,15 +134,15 @@ onyx site driver try                      # jobs/short through it: its log, its 
 onyx site driver try long --stop-after 5  # stop a job partway, as a site does
 ```
 
-These run the folder as it is: nothing is committed or installed, and no site is needed.
+These run the folder as it is: nothing is committed or installed, and no site is needed. `try` runs `reset()` before and after, as a site does. Once there are params, try the harshest job the limits allow, then the default one right after it: the second must run as it does alone. If it doesn't, the first left something behind that `reset()` should put back.
 
-- **`driver.toml`**: the unit type and its `label`, its `fidelity` (`sim`, `hil`, `hardware`, `build`), the units (`instances`, one per resource, each with what tells it apart), `time_limit_s`, and `[config]`: the site's settings and limits, never taken from a job. When the driver imports a library (`pyserial`, a vendor SDK), ask the user which Python environment already has it and name that environment's Python under `[driver]`: `python = "~/project/.venv/bin/python"`, absolute or from `~`, never relative to the driver (`contract.md`).
+- **`driver.toml`**: the unit type and its `label`, its `fidelity` (`sim`, `hil`, `hardware`, `build`), the units (`instances`, one per resource, each with what tells it apart), `time_limit_s`, and `[config]`: the site's settings and limits, never taken from a job. When the driver imports a library (`pyserial`, a vendor SDK), it needs `python` under `[driver]`: `driver new --run` sets it when it finds a `.venv`. With none found, ask the user which environment has the library: `python = "~/project/.venv/bin/python"`, absolute or from `~`, never relative to the driver (`contract.md`).
 - **`run()`** starts the job's work with `ctx.run_process(command, cwd=, env=)`, which streams its output to the job's log and gives back a handle. Read the job's params from `inp / "params.json"`.
 - **The log is what people watch on the unit.** `self.log(line, level)` (`info`, `warn`, `error`) works from any method or thread, `check()`, `reset()` and `health()` included: it goes in the job's log while a job is on the unit, and in the unit's otherwise. A job's log also gets what a process started with `ctx.run_process` prints and `ctx.log(line, level)`; `ctx.progress(name=number, …)` is its progress. `print()` and `logging` in the driver reach only the site's own log; another process's output reaches nothing unless it's passed to `self.log`. It's for people watching the unit: short status updates and information, compact, not debug output or data (that goes in a file in `out/`). A line per step as it happens (not per sample), no `\r` progress bars or colour codes, what went wrong said in words, no secrets. **A line says only what happened:** the site adds its level, its time and whose it is (`site`, `driver`, or `job` for what a `ctx.run_process` process prints) and shows it as `[WARN]  [16:25:34] [driver]: joint 3 warm`. So no `[warn]`, `ERROR:`, timestamps, `driver:` or `the stack says:` in the text: `self.log("docked")`, `self.log("joint 3 at its effort limit", "warn")`. If the driver relays several parts of its system, a short name tells them apart: `stack: docked`. The site-runner's `DRIVER_GUIDE.md` §14.3 has the rest.
 - **`stop()` is the driver's, always.** The site only asks. The template's ends the process the job started; add what else this system needs (halt a motion, brake, park, close a session), in the order that's safe for it.
 - **`health()`** says truthfully whether a job could run now, from what the system says: `Health(True)`; `Health.busy("charging")` when it can't just now for a reason that passes by itself (charging, homing, warming up, someone using it by hand), which keeps jobs away without anyone being called; `Health(False, "why")` only when something is wrong and a person should look. Cheap, and it never starts or moves anything.
 - **`check()`** refuses a request that can't be run, before anything starts: raise `JobFault`.
-- **`reset()`** for a `hardware` or `hil` unit: it runs before and after every job.
+- **`reset()`** runs before and after every job, at any fidelity: the scaffold writes one that does nothing yet. Make it put the system back where every job starts: its position, and every setting a job may change (gains, speed and current limits, modes), set again from `[config]`, never left from the last job. A by-hand script that sets only some of them (a jog that sets only speed) moves with whatever the last job left. Delete it only if a job leaves nothing behind.
 - **The record** is what `run()` leaves in `out`: the raw data at the system's own rate, the events, the logs, in plain formats (CSV, JSON lines). Return it complete even when the job fails or is stopped.
 - **Limits**: enforced here or below. When one is reached, stop the job safely and raise `JobFault("limit_exceeded", "<which limit, the value, the bound, when>")`.
 - **Blame**: a failure is the job's (`JobFault`), the system's (`UnitFault`: the unit goes out of service until a person looks) or something around it (`InfraFault`: may be retried).

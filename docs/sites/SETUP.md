@@ -387,9 +387,11 @@ motor_rig/
 └── jobs/               two sample jobs: short, and long (runs until stopped)
 ```
 
-- **`driver.py`** starts your command for each job, in the job's folder, with `ONYX_PARAMS` (the
-  job's settings, a JSON file) and `ONYX_OUT` (the folder whose files are kept) in its
-  environment. Its output is the job's log. Grow the class from there: a `health()` that asks
+- **`driver.py`** starts your command for each job with `ONYX_PARAMS` (the job's settings, a
+  JSON file) and `ONYX_OUT` (the folder whose files are kept) in its environment: in the
+  folder you ran `driver new` from (`system_dir` in `driver.toml`), or in a job's commit when
+  it brings one. A `.venv` there becomes the driver's Python (`python` in `driver.toml`), so
+  `python3 run_step.py` runs with your project's libraries. Its output is the job's log. Grow the class from there: a `health()` that asks
   the rig, a `reset()` that homes it, a `stop()` that leaves it safe.
 - **`driver.toml`** lists the units, one entry per rig, each with what tells it apart (its
   serial port, its address). Set `fidelity = "hardware"` for a real rig: it's then reset before
