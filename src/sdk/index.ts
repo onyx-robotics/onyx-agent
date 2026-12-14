@@ -19,17 +19,32 @@
  * The token is an API key (`onyx_sk_…`: an AI agent) or a member's personal token (`onyx_pat_…`:
  * that member). Records in order, from a file say, go through `stream()` (stream.ts).
  */
-import type {
-  ExtendRegistryInput,
-  FileUploadQuery,
-  JobSubmit,
-  KgRelated,
-  KgRelatedInput,
-  RunKeysRun,
-  RunnerSyncInput,
-  RunnerSyncResult,
-  SubmitJobsResult,
-  UploadedFile,
+import {
+  BATCH_JOB_STATUS_MAX,
+  CAS_BLOBS_MAX,
+  type BatchJobRef,
+  type BatchJobStatus,
+  type BatchJobStatusResult,
+  type CasBlobCommitInput,
+  type CasBlobCommitResult,
+  type CasBlobKind,
+  type CasBlobPresignInput,
+  type CasBlobPresignItem,
+  type CasBlobPresignResult,
+  type CasBlobReadItem,
+  type CasBlobReadResult,
+  type ExtendRegistryInput,
+  type FileUploadQuery,
+  type JobSubmit,
+  type JobFiles,
+  type KgRelated,
+  type KgRelatedInput,
+  type RunKeysRun,
+  type RunnerSyncInput,
+  type RunnerSyncResult,
+  type SubmitJobsResult,
+  type UnitGate,
+  type UploadedFile,
 } from "../generated/contracts/contracts"
 import type {
   IngestBatch,
@@ -70,6 +85,17 @@ export {
 } from "./stream"
 
 export type {
+  BatchJobRef,
+  BatchJobStatus,
+  BatchJobStatusResult,
+  CasBlobCommitInput,
+  CasBlobCommitResult,
+  CasBlobKind,
+  CasBlobPresignInput,
+  CasBlobPresignItem,
+  CasBlobPresignResult,
+  CasBlobReadItem,
+  CasBlobReadResult,
   JobSubmit,
   KgRelated,
   KgRelatedInput,
@@ -117,14 +143,50 @@ export interface OnyxClientOptions {
   batchSize?: number
   /** waits out a retry's backoff (default: a timer) */
   sleep?: (ms: number) => Promise<void>
+  /**
+   * A token to go on with when the server refuses this one (401: invalid, expired or revoked),
+   * given the one refused; nothing when there's none. Asked at most once per request, and the
+   * request is sent once more with what it gives: a second refusal is the request's error. How
+   * often a new token may be made is the function's own to limit.
+   */
+  renewToken?: (refused: string) => Promise<string | undefined>
 }
 
 const isMetricOptions = (x: object): x is MetricOptions =>
   !("id" in x) && !("ref" in x) && !("source" in x)
 
+/** Max jobs accepted per `POST /api/v1/jobs` or `POST /api/v1/jobs/cancel` request. */
+export const JOB_BATCH_MAX = 1000
+
+/** Upper bound (ms) honored for an HTTP `Retry-After` header to guard against skewed clocks. */
+export const RETRY_AFTER_MAX_MS = 60_000
+
+/**
+ * Parse an RFC 9110 `Retry-After` header (delta-seconds or HTTP-date) into milliseconds.
+ * Never returns `NaN` or negative values, preventing `0 ms` retry storms on HTTP-date headers.
+ */
+export function parseRetryAfterMs(header: string | null | undefined, now = Date.now()): number {
+  if (!header) return 0
+  const trimmed = header.trim()
+  if (!trimmed) return 0
+  const seconds = Number(trimmed)
+  if (Number.isFinite(seconds)) {
+    if (seconds <= 0) return 0
+    return Math.min(RETRY_AFTER_MAX_MS, Math.round(seconds * 1000))
+  }
+  const timestamp = Date.parse(trimmed)
+  if (Number.isFinite(timestamp)) {
+    const delta = timestamp - now
+    if (delta <= 0) return 0
+    return Math.min(RETRY_AFTER_MAX_MS, delta)
+  }
+  return 0
+}
+
 export class OnyxClient {
   private readonly baseUrl: string
-  private readonly token: string
+  private token: string
+  private readonly renewToken?: (refused: string) => Promise<string | undefined>
   private readonly fetchImpl: typeof fetch
   private readonly maxRetries: number
   private readonly timeoutMs: number
@@ -136,6 +198,7 @@ export class OnyxClient {
     const token = opts.token ?? opts.apiKey
     if (!token) throw new Error("OnyxClient needs a token (an API key or a personal token)")
     this.token = token
+    this.renewToken = opts.renewToken
     this.fetchImpl = opts.fetch ?? fetch
     this.maxRetries = opts.maxRetries ?? 4
     this.timeoutMs = opts.timeoutMs ?? 30_000
@@ -153,14 +216,16 @@ export class OnyxClient {
     let attempt = 0
     // one key per write, reused by every retry: the server runs it once and replays the answer
     const idempotencyKey = method === "GET" ? undefined : uuidv7()
+    let renewed = false
     for (;;) {
       let res: Response | undefined
       let networkError: unknown
+      const token = this.token
       try {
         res = await this.fetchImpl(`${this.baseUrl}/api/v1${path}`, {
           method,
           headers: {
-            authorization: `Bearer ${this.token}`,
+            authorization: `Bearer ${token}`,
             ...(body !== undefined
               ? { "content-type": raw ? "application/octet-stream" : "application/json" }
               : {}),
@@ -178,12 +243,24 @@ export class OnyxClient {
       }
       if (res?.ok) return (res.status === 204 ? undefined : await res.json()) as T
       const err = res ? new OnyxApiError(res.status, await res.json().catch(() => ({}))) : undefined
+      // a token that stopped working (a run's key cut short or run out): once per request, go on
+      // with another, when there is one
+      if (res?.status === 401 && this.renewToken && !renewed) {
+        renewed = true
+        // another request of this client may have changed it meanwhile
+        const next =
+          this.token !== token ? this.token : await this.renewToken(token).catch(() => undefined)
+        if (next && next !== token) {
+          this.token = next
+          continue
+        }
+      }
       const retryable = networkError !== undefined || err!.retryable
       if (!retryable || attempt >= this.maxRetries)
         throw (
           err ?? new OnyxNetworkError(`${this.baseUrl}/api/v1${path}`, networkError, this.timeoutMs)
         )
-      const retryAfter = Number(res?.headers.get("retry-after") ?? 0) * 1000
+      const retryAfter = parseRetryAfterMs(res?.headers.get("retry-after"))
       await this.sleep(
         Math.max(retryAfter, Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random() / 2))
       )
@@ -301,10 +378,33 @@ export class OnyxClient {
 
   // ---------------------------------------------------------------- jobs (docs/jobs.md)
 
-  /** Queue jobs, in one request (at most 1000). Each gets an id here: the same id is the same job. */
-  submitJobs(jobs: JobSubmit[]) {
-    return this.request<SubmitJobsResult>("POST", "/jobs", {
-      jobs: jobs.map((j) => ({ id: uuidv7(), ...j })),
+  /** Queue jobs, chunking at 1,000 per request. Each gets an id here: the same id is the same job. */
+  async submitJobs(jobs: JobSubmit[]): Promise<SubmitJobsResult> {
+    if (!jobs.length) return { jobs: [] }
+    const all: SubmitJobsResult["jobs"] = []
+    for (let i = 0; i < jobs.length; i += JOB_BATCH_MAX) {
+      const res = await this.request<SubmitJobsResult>("POST", "/jobs", {
+        jobs: jobs.slice(i, i + JOB_BATCH_MAX).map((j) => ({ id: uuidv7(), ...j })),
+      })
+      if (Array.isArray(res?.jobs)) all.push(...res.jobs)
+    }
+    return { jobs: all }
+  }
+
+  /**
+   * The org's gates (docs/jobs.md, "Gates"): a job for `type` first runs on `on`, and goes no
+   * further if that run fails. The app applies them when a job is submitted; this is to know before.
+   */
+  listGates() {
+    return this.request<{ gates: UnitGate[] }>("GET", "/units/gates")
+  }
+
+  /** Set a gate on a kind of unit, or lift it (`on: null`). Admins only. */
+  setGate(type: string, on: string | null, description?: string) {
+    return this.request<{ gates: UnitGate[] }>("POST", "/units/gates", {
+      type,
+      on,
+      ...(description ? { description } : {}),
     })
   }
 
@@ -324,26 +424,122 @@ export class OnyxClient {
     return this.request<Record<string, unknown>>("GET", `/jobs/${id}`)
   }
 
-  /** A job's files, on the site that ran it: each with a link to download it (good for minutes). */
-  jobFiles(id: string) {
-    return this.request<{
-      files: {
-        locator: string
-        path: string
-        contentHash: string | null
-        sizeBytes: number | null
-        mediaType: string | null
-        url: string
-        expiresAt: string
-      }[]
-    }>("GET", `/jobs/${id}/files`)
+  /**
+   * Batch status lookup for up to 500 job IDs per request (`POST /api/v1/jobs/status`), returning
+   * live state, outcome, metrics, manifest locator, and refs in a single DB read per chunk.
+   */
+  async jobsStatus(ids: string[]): Promise<BatchJobStatusResult> {
+    const unique = [...new Set(ids)]
+    if (!unique.length) return { jobs: [] }
+    const jobs: BatchJobStatus[] = []
+    for (let i = 0; i < unique.length; i += BATCH_JOB_STATUS_MAX) {
+      const res = await this.request<BatchJobStatusResult>("POST", "/jobs/status", {
+        ids: unique.slice(i, i + BATCH_JOB_STATUS_MAX),
+      })
+      jobs.push(...res.jobs)
+    }
+    return { jobs }
   }
 
-  cancelJobs(ids: string[], reason?: string) {
-    return this.request<{ jobs: { id: string; state: string }[] }>("POST", "/jobs/cancel", {
-      ids,
-      reason,
-    })
+  /** Alias for `jobsStatus`. */
+  batchJobStatus(ids: string[]): Promise<BatchJobStatusResult> {
+    return this.jobsStatus(ids)
+  }
+
+  /**
+   * Deduplicate and presign PUT URLs for content-addressed blobs (`POST /api/v1/storage/blobs/presign`).
+   * Returns `bucket: null` when org storage is disabled.
+   */
+  async presignCasBlobs(
+    blobs: CasBlobPresignInput["blobs"],
+    opts: { spaceId?: string; job?: string } = {}
+  ): Promise<CasBlobPresignResult> {
+    if (!blobs.length) return { bucket: null, blobs: [], expiresAt: null }
+    let bucket: string | null = null
+    let expiresAt: string | null = null
+    const all: CasBlobPresignItem[] = []
+    for (let i = 0; i < blobs.length; i += CAS_BLOBS_MAX) {
+      const res = await this.request<CasBlobPresignResult>("POST", "/storage/blobs/presign", {
+        ...(opts.spaceId ? { spaceId: opts.spaceId } : {}),
+        ...(opts.job ? { job: opts.job } : {}),
+        blobs: blobs.slice(i, i + CAS_BLOBS_MAX),
+      })
+      bucket = res.bucket
+      expiresAt = res.expiresAt
+      all.push(...res.blobs)
+      if (res.bucket === null) break
+    }
+    return { bucket, blobs: all, expiresAt }
+  }
+
+  /**
+   * Confirm uploaded content-addressed blobs via server-side S3 `HeadObject` verification
+   * (`POST /api/v1/storage/blobs/commit`), marking them committed for future deduplication.
+   */
+  async commitCasBlobs(
+    blobs: CasBlobCommitInput["blobs"],
+    opts: { spaceId?: string; job?: string } = {}
+  ): Promise<CasBlobCommitResult> {
+    if (!blobs.length) return { committed: [], missing: [] }
+    const committed: string[] = []
+    const missing: string[] = []
+    for (let i = 0; i < blobs.length; i += CAS_BLOBS_MAX) {
+      const res = await this.request<CasBlobCommitResult>("POST", "/storage/blobs/commit", {
+        ...(opts.spaceId ? { spaceId: opts.spaceId } : {}),
+        ...(opts.job ? { job: opts.job } : {}),
+        blobs: blobs.slice(i, i + CAS_BLOBS_MAX),
+      })
+      if (Array.isArray(res?.committed)) committed.push(...res.committed)
+      if (Array.isArray(res?.missing)) missing.push(...res.missing)
+    }
+    return { committed, missing }
+  }
+
+  /** Presign GET URLs for existing content-addressed blobs by SHA-256 (`POST /api/v1/storage/blobs/read`). */
+  async readCasBlobs(sha256s: string[]): Promise<CasBlobReadResult> {
+    const unique = [...new Set(sha256s)]
+    if (!unique.length) return { blobs: [], expiresAt: "" }
+    const all: CasBlobReadItem[] = []
+    let expiresAt = ""
+    for (let i = 0; i < unique.length; i += CAS_BLOBS_MAX) {
+      const res = await this.request<CasBlobReadResult>("POST", "/storage/blobs/read", {
+        sha256s: unique.slice(i, i + CAS_BLOBS_MAX),
+      })
+      expiresAt = res.expiresAt
+      all.push(...res.blobs)
+    }
+    return { blobs: all, expiresAt }
+  }
+
+  /**
+   * A job's files, on the site that ran it: the folder on the site's own machine that holds them
+   * (`dir`, as the site said), and each file with a link to download it (good for minutes) when
+   * the site has a file server.
+   */
+  jobFiles(id: string) {
+    return this.request<JobFiles>("GET", `/jobs/${id}/files`)
+  }
+
+  /** Cancel queued or running jobs, chunking at 1,000 IDs per request. */
+  async cancelJobs(
+    ids: string[],
+    reason?: string
+  ): Promise<{ jobs: { id: string; state: string }[] }> {
+    const unique = [...new Set(ids)]
+    if (!unique.length) return { jobs: [] }
+    const all: { id: string; state: string }[] = []
+    for (let i = 0; i < unique.length; i += JOB_BATCH_MAX) {
+      const res = await this.request<{ jobs: { id: string; state: string }[] }>(
+        "POST",
+        "/jobs/cancel",
+        {
+          ids: unique.slice(i, i + JOB_BATCH_MAX),
+          reason,
+        }
+      )
+      if (Array.isArray(res?.jobs)) all.push(...res.jobs)
+    }
+    return { jobs: all }
   }
 
   /** While they wait: a priority (higher first), or ahead of everything waiting for their unit type. */
@@ -702,4 +898,48 @@ export class BatchBuilder {
       results.push(await this.client.ingest({ metrics: metrics.slice(i, i + n) }))
     return results
   }
+}
+
+/** Expand stored records lazily. Each page is authorized and signed by the
+ * server just before use. Direct file listings remain usable with older APIs. */
+export async function* recordFiles(
+  client: OnyxClient,
+  job: string,
+  listing: JobFiles
+): AsyncGenerator<JobFiles["files"][number]> {
+  const manifest = listing.files.find(
+    (f) => f.stored && f.path === "_onyx/manifest.json" && f.contentHash
+  )
+  const hash = manifest?.contentHash
+  if (!hash || !/^[a-f0-9]{64}$/.test(hash)) {
+    yield* listing.files
+    return
+  }
+  const seen = new Set<string>()
+  let offset = 0
+  for (;;) {
+    const page: JobFiles & { nextOffset?: number | null } = await client.request(
+      "GET",
+      `/jobs/${job}/files?manifest=${hash}&offset=${offset}`
+    )
+    // Earlier APIs can ignore unknown query parameters and return the listing again.
+    if (page.nextOffset === undefined && offset === 0) {
+      yield* listing.files
+      return
+    }
+    for (const file of page.files) {
+      if (seen.has(file.path)) continue
+      seen.add(file.path)
+      yield file
+    }
+    if (page.nextOffset === null) break
+    if (
+      page.nextOffset === undefined ||
+      !Number.isSafeInteger(page.nextOffset) ||
+      page.nextOffset <= offset
+    )
+      throw new Error("Invalid stored record cursor")
+    offset = page.nextOffset
+  }
+  for (const file of listing.files) if (file !== manifest && !seen.has(file.path)) yield file
 }

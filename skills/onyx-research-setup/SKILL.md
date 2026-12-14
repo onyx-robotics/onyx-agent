@@ -9,6 +9,24 @@ A run needs, in the repository: `onyx/research.json`, a driver and a guide for e
 
 Work in this order. Don't write files before step 2's answers, and don't start a run: that's the user's call (step 8).
 
+## The tools you have
+
+Each proves one layer. Use the cheapest one that answers your question, and go up only when it passes.
+
+| To check | Run | What you get back |
+| --- | --- | --- |
+| A driver, from its folder | `onyx site driver health`, `onyx site driver try [short\|long] --keep <dir>` (the `onyx-driver` skill) | health in seconds; one job's log, outcome and record, with nothing queued |
+| An endpoint's `run` command here | the command itself, in a clean checkout, with `ONYX_OUT=<dir>` | its log and what it left |
+| One real experiment, through the queue and the site | `onyx research sample <config> --endpoint <type>` | the run's outcome and log, and its record downloaded to a folder: what a scorer is written against |
+| A scorer, quickly | `ONYX_RECORD=<the sample's folder> <the scorer command>` | its `METRICS` line, in seconds |
+| A scorer, as a run will use it | `onyx research score <config> --endpoint <type>` | a real scoring job on the site, from what's pushed: its log, and which metrics were declared, undeclared or missing |
+| Old records against a new scorer | `onyx research rescore <config>` | the records scored again |
+| Any one job on a site | `onyx run --on <type> --prop ... --wait`, then `onyx jobs get <id>` and `onyx get <id>` | how it ended (outcome, failure, reason), and its record's props (`driver_version`: the driver's commit); its files are on the site, in `<state>/files/<job>/<attempt>/` |
+| A site | `onyx site status`, `onyx site driver list`, `onyx site repo list` | its units and their state, its drivers and their commits, the repositories it runs jobs from |
+| The names | `onyx research vocabulary <config>`, `onyx registry show` | what the org has, and what the run would add |
+
+Installing or updating a driver, adding a repository to a site, and starting a run are the user's: give them the command.
+
 ## 1. Check what's there
 
 - `onyx whoami`: signed in, and to the right org. Exit 4: the user runs `onyx login` themselves (in Claude Code, `! onyx login`). Never handle a token.
@@ -31,15 +49,19 @@ Ask what you can't read from the code, in one go:
 
 Name each endpoint type and each metric `<namespace>.<name>`, one namespace for the project (a built-in metric like `score` as it is). There's no pack to write or load: the run adds the config's types and metrics to the org's registry when it starts, only those the org doesn't have, and never changes one that's there.
 
-- Every metric the drivers report goes in the config's `metrics`, with its direction, or a result is refused. Give it a `label` and a `unit` where the key doesn't say them.
+- Every metric the scorers report goes in the config's `metrics`, with its direction, or a result is refused. Give it a `label` and a `unit` where the key doesn't say them.
 - A key the org already has keeps its meaning: check `onyx registry` for one the project means to reuse, and pick a new name if it means something else.
 
 ## 4. Endpoints this machine runs
 
 For each, write in `onyx/endpoints/`:
 
-- **The driver**: run in a checkout of an experiment's commit, from the repository's root, with the worker's packet path appended if it named one. It prints its log and ends with one line `METRICS {json}`, keys from the config's `metrics`; exit 0. A failure says why in its last lines. Keep it honest: measure the way the user does, time against a reference where speed matters, check validity.
+- **The run** (`run` in the config; `driver` is its older name): a command, run in a checkout of an experiment's commit, from the repository's root, with the worker's packet path appended if it named one. It prints its log, writes what it measured to `$ONYX_OUT` (raw: times, counts, traces, not conclusions) and exits 0. A failure says why in its last lines. It judges nothing: no number it prints is a metric. Keep it honest: measure the way the user does, time against a reference where speed matters, check validity.
+- **The scorer** (`scorer` in the config): a second command, run after the run as a job of its own, in a checkout of the commit the measurement is taken from. It reads what the run left from `$ONYX_RECORD` and ends with one line `METRICS {json}`, keys from the config's `metrics`; exit 0. It's the only thing that gives an experiment metrics, whether a command here or a driver on a site ran it (a driver returns a record, declares nothing about scoring and judges nothing), and a run's records can be scored again by a newer scorer. Write and test it as "Writing and testing a scorer" below says, then say in the endpoint's guide what the record holds, since workers read it too.
+- **An endpoint without a scorer** is allowed: its experiments aren't scored. Each comes back with what its run left and no metrics, as information, the run's agents are told so, and `onyx research rescore` scores those records once the endpoint has a scorer. Every endpoint starts this way (the first sample comes before the scorer). Leave one that way for good only when the user wants its experiments as information: ask.
+- **A gate isn't yours to set here.** Whether experiments on a system first have to run somewhere else (a simulator before hardware) is the org's rule: an admin sets it on the kind of unit (`onyx units gate`), and the app applies it to every job sent there. `onyx research` tells the run's agents which endpoints are gated. If the config also has an endpoint for the simulator, the run there is scored by that endpoint's scorer and its metrics come back with each experiment, so give the simulator an endpoint when its numbers are worth having.
 - **The guide** (`<name>.md`, about ten lines): the packet (usually the commit itself), what it measures and how, what's in the log, how long one takes, its rules. Workers read it before every experiment.
+- **An endpoint that reads the run's records** (an analysis of what earlier experiments left, with no robot): say so on it in the config, `"records": true`. Each of its experiments then names the run's kept records by job, and the site that runs it finds every one before the program starts, in its own store or, failing that, in the org's storage. The program reads the file `$ONYX_RECORDS` names: `{"records": [{"job", "attempt", "dir"}, ...]}`, oldest first, `dir` the record's folder. A record that is nowhere is still listed, with `"dir": null` and `"missing"`; `records_left_out` is there when the run has kept more than one experiment can name (the oldest are left out); and an experiment for which none can be had fails before it starts. So have the program print how many it was given and how many were missing, first thing. Never write a path of this machine, or a run's name, into anything under `onyx/endpoints`: a run renamed or begun again would read another run's records, and nothing would say so.
 - **A CPU endpoint**: offer one for processes that need no hardware, so workers have somewhere to run any program longer than about a minute. Workers send those as experiments too, and a turn spent running a process locally holds a worker slot.
 
 ## 5. The config
@@ -54,15 +76,29 @@ Write `onyx/research.json` (fields: the package README, "Run research"). Then:
 
 ## 6. Sites: hardware and other machines
 
-A site is a machine running `onyx-site`, which takes jobs for its units from the org's queue. An endpoint it runs has `"site": true` and no `driver` in the config. Its setup is on that machine, partly by hand (installing, approving): tell the user what to do there, and write what you can.
+A site is a machine brought up with `onyx site up`, which takes jobs for its units from the org's queue. An endpoint it runs has `"site": true` and no `run` in the config; its `scorer` is in the config like any other endpoint's. Its setup is on that machine, partly by hand (installing, approving): tell the user what to do there, and write what you can.
 
-- **First, check whether the machine already is a site.** Run `onyx-site status` there, and ask the user. A machine has one site, enrolled once, whatever runs on it: if it already is one, never enrol it again. Add the endpoint to that site's file instead (its type in `[policy] unit_types`, a driver and a unit for it, the repository if it's a new one), restart `onyx-site run`, and check the new unit in `onyx-site status`. Enrolling again makes a second site for the same machine, with a second key that replaces the first on disk.
-- **Install**: `onyx-site` is on PyPI: `uv tool install onyx-site`, as the user that runs it. A driver's libraries go into its Python: `uv tool install --force --with <package> onyx-site`.
-- **The site file**: `[policy] unit_types` lists the endpoint types; `[repos.<name>] url` is the run's `remote`, character for character; `[files] public_url` is reachable from the machine the run is on (it downloads experiments' files from there).
-- **Read access, the site's own**: the site fetches each commit itself, with a read-only deploy key made on its machine (`ssh_key`), added to the repository without write access (`gh repo deploy-key add <key>.pub -R <repo>`), and GitHub's host key in the site user's `known_hosts`, taken from `gh api meta` (the site fetches with `StrictHostKeyChecking=yes`). onyx-site's setup guide, "Giving the site read access to a repository", has the steps. Never route around it: no path mappings to a local copy, no shared folders, no key that can push. A site that can't fetch the run's remote can't run its experiments, and that's what to fix.
+- **First, check whether the machine already is a site.** Run `onyx site status` there, and ask the user. A machine has one site, enrolled once, whatever runs on it: if it already is one, never enrol it again. Add the endpoint to that site instead: its driver, installed by the user (`onyx site driver install`, which brings its units); its type in the site file's `[policy] unit_types`, if the file has that list; and the repository if it's a new one (`onyx site repo add <url>`, the user's to run). Then check the new unit in `onyx site status`. Enrolling again makes a second site for the same machine, with a second key that replaces the first on disk.
+- **Bring it up**, only a machine that isn't a site yet: `onyx site up` on that machine, as the user that runs it. One command: it installs the site runner, writes the site file, prints a link and a code an admin approves (in the browser), starts the site's service and keeps it running across logins. A driver's libraries go into the site runner's Python: `uv tool install --force --with <package> onyx-site`.
+- **The run's repository**: the site runs jobs only from a repository a person added to it. The user runs `onyx site repo add <the run's remote, character for character>` on the site (`--key <file>` for a private one). Never run it for them, and never pass `--yes`. `onyx site repo list` shows what's there.
+- **The site file**: `[policy] unit_types`, if set, lists the endpoint types; `[files] public_url` is reachable from the machine the run is on (it downloads experiments' files from there).
+- **Read access, the site's own**: the site fetches each commit itself, with a read-only deploy key made on its machine (given to `onyx site repo add --key`), added to the repository without write access (`gh repo deploy-key add <key>.pub -R <repo>`), and GitHub's host key in the site user's `known_hosts`, taken from `gh api meta` (the site fetches with `StrictHostKeyChecking=yes`). onyx-site's setup guide, "Giving the site read access to a private repository", has the steps. Never route around it: no path mappings to a local copy, no shared folders, no key that can push. A site that can't fetch the run's remote can't run its experiments, and that's what to fix.
 - **A program in the repository** (most experiments): the shipped `onyx_site.drivers.local_program:LocalProgram` driver runs a `command` in the experiment's commit. It reports metrics from `$ONYX_OUT/metrics.json`, not a `METRICS` line, and keeps everything in `$ONYX_OUT`; the job's props (the packet included) are in `$ONYX_PARAMS`. Write the endpoint's program to that contract.
-- **Hardware with a long-lived connection** (a robot's server, a serial bus): a driver of its own (https://github.com/onyx-robotics/onyx-agent/blob/main/docs/sites/DRIVERS.md). Put the hardware's limits in the goal and the guide: joint ranges, currents, what tripped it before, what a person must do to recover it.
-- **Enrol**, only a machine that isn't a site yet: `onyx-site enrol` on that machine; an admin approves the code it prints. Then `onyx-site run` as a service, and `onyx-site status` shows its units.
+- **Hardware with a long-lived connection** (a robot's server, a serial bus): a driver of its own, written in the system's repository and never in the one the run changes: the `onyx-driver` skill (https://github.com/onyx-robotics/onyx-agent/blob/main/docs/sites/DRIVERS.md). The user commits it and installs it on the site (`onyx site driver install`). Put the hardware's limits in the goal and the guide: joint ranges, currents, what tripped it before, what a person must do to recover it.
+- **A gate, when a run on the hardware is costly or can break something.** It's set by an admin, and only when the user asks: `onyx units gate <hardware type> --on <simulator type> --description "..."`, lifted with `--off`. From then on every job for the hardware, from anyone, first runs on the simulator, and goes no further if that run fails. What fails it is the simulator's driver or something under it, stopping the job at the first limit exceeded: a gate is only worth what the simulator watches, so check with the user that it watches the hardware's limits before setting one. It's optional.
+- **After a change to the site file**: nothing to run. The running site takes it up within a few seconds, and `onyx site status` shows its units. A change to an installed driver is different: the user commits it (and pushes it), then runs `onyx site driver update` on the site, which switches to it and goes back if it isn't healthy.
+
+## Writing and testing a scorer
+
+A scorer is written against a real record, never from the guide alone, and tested twice: by you, where it's fast, then through the app, the way a run will use it.
+
+1. **Get a record.** With the endpoint in the config, its `run` (or its site's driver) working and pushed, and no `scorer` yet: `onyx research sample onyx/research.json --endpoint <type>`. It queues one run of the endpoint at the base branch as the remote has it, with no scoring, waits, and prints the folder it kept (the sample record) and the files in it. This already tests the endpoint through the app: the job was queued, a site took it, fetched the commit and ran it. If it fails, the reason and the log are printed: fix that first.
+2. **Read the record:** file names, columns, units. `_onyx/run.json` says how the run went (how long it took, its conditions, and `numbers`, whatever the driver reported): information the scorer may use, never metrics by themselves.
+3. **Write the scorer and run it yourself** on that folder, as often as it takes: `ONYX_RECORD=<the folder> <the scorer command>`, from the repository's root, until its last line is `METRICS` with every declared metric. That takes seconds, commits nothing and queues nothing.
+4. **Name it and push it:** add `"scorer": "<the command>"` to the endpoint in the config, commit, and push to the base branch. A scoring job takes the scorer from the remote, so one that isn't pushed isn't the one that runs.
+5. **Test it through the app:** `onyx research score onyx/research.json --endpoint <type>` queues a real scoring job for the sample's record. It runs on the site that holds the record, on its compute, from the base branch as pushed, and the command prints its log and which metrics it reported: declared, not declared, and missing. It says when your working copy differs from what was pushed. This catches what running it yourself can't: a file that isn't committed, something the site's machine doesn't have.
+
+Both commands work with a site on another machine (a shared site, with nothing running here): the record is downloaded from it, and the scoring runs there, so that site needs compute.
 
 ## 7. Check every piece
 
@@ -70,9 +106,9 @@ Nothing goes to the run unchecked:
 
 1. `onyx research vocabulary onyx/research.json` adds the config's endpoint types and metrics the org doesn't have (setup and run do it too; a site's check below needs them first). For each key it didn't add, `onyx registry show props <metric>` has the direction the config says.
 2. Each driver stops an experiment at its `time_limit_s` (in the job's params, `$ONYX_PARAMS` for `local_program`): the site-runner only passes it on.
-3. Each driver of this machine, in a clean checkout of `HEAD` (`git worktree add /tmp/check HEAD`): runs, and its last line is `METRICS` with every metric's key.
+3. Each endpoint's `run` of this machine, in a clean checkout of `HEAD` (`git worktree add /tmp/check HEAD`): runs and leaves its files; and the scorer of each endpoint that has one, pushed, on the site on a sample record (`onyx research score`): it reports every metric's key. An endpoint left without a scorer: the user said so.
 4. Each site's read access, as it will fetch: with `GIT_SSH_COMMAND="ssh -i <its key> -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"`, `git ls-remote <remote> main` answers, and a push with that key is refused.
-5. Each site endpoint: one job by hand on a pushed commit (`onyx run -f -` with `on`, and `props.git` = `{url, commit, ref}`), ended `succeeded`, with its metrics and files (`onyx jobs get <id>`).
+5. Each site endpoint: one job by hand on a pushed commit (`onyx run -f -` with `on`, and `props.git` = `{url, commit, ref}`), ended `succeeded` (`onyx jobs get <id>`), with its files on the site (`<state>/files/<job>/1/`; a run reports no metrics).
 6. Commit and push `baseBranch` to `remote`.
 
 ## 8. Hand over

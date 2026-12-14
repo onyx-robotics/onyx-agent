@@ -41,6 +41,15 @@ const statusClass = z.enum([
   "unknown",
 ])
 
+/**
+ * An icon's name, Lucide's (`gpu`, `hand-grab`): its shape here; that Lucide has it is checked when
+ * a pack is loaded (the server's `isIconName`).
+ */
+export const iconName = z
+  .string()
+  .max(40)
+  .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "an icon is a Lucide icon's name, like gpu or hand-grab")
+
 export const packTypeSchema = z.object({
   key,
   kind,
@@ -56,6 +65,11 @@ export const packTypeSchema = z.object({
    * which may differ; `condition` (the default) for what must match (datasets, protocols)
    */
   comparison: z.enum(["subject", "condition"]).optional(),
+  /**
+   * how an item of it is drawn at a glance, a Lucide icon's name (a type without one takes its
+   * nearest ancestor's, else a box); only how it looks, so its pack may change it
+   */
+  icon: iconName.optional(),
 })
 
 export const packRelationSchema = z.object({

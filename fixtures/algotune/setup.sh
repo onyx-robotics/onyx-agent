@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes an AlgoTune test project: a git remote (bare) and a working clone with solver.py (the
-# task's reference solve), the bench endpoint's driver and guide, and onyx/research.json.
+# task's reference solve), the bench endpoint's program, scorer and guide, and onyx/research.json.
 #
 #   bash fixtures/algotune/setup.sh <dir> <task> [minutes] [workers] [bench slots]
 #
@@ -42,14 +42,14 @@ cat > "$dir/$task/onyx/research.json" <<JSON
       "type": "algotune.bench",
       "label": "AlgoTune $task, 100 train instances, timed against the reference",
       "guide": "onyx/endpoints/bench.md",
-      "driver": "python onyx/endpoints/bench.py --task $task",
+      "run": "python onyx/endpoints/bench.py --task $task",
+      "scorer": "python onyx/endpoints/score.py",
       "capacity": $slots,
       "timeoutS": 1800
     }
   ],
   "models": { "base": "sonnet", "varop": "sonnet", "worker": "sonnet", "ghost": "haiku" },
   "workers": $workers,
-  "experimentsPerTask": 3,
   "minutes": $minutes
 }
 JSON

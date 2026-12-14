@@ -1,6 +1,8 @@
 // Generated from packages/core/src/contracts/auth.ts in Onyx's monorepo (bun run agent:contracts): don't edit.
 import { z } from "zod"
 
+import { iconName } from "../registry/pack-format"
+
 /**
  * The device flow (RFC 8628) that `onyx login` uses: the CLI asks for a code, a person approves it
  * in the browser, and the CLI redeems it for a token. The wire shapes follow the RFC (form or JSON
@@ -40,6 +42,11 @@ export const deviceAuthorizationRequest = z.object({
   version: z.string().trim().max(50).optional(),
   /** Onyx: the org the person probably means (a slug), preselected on the page */
   org: z.string().trim().max(100).optional(),
+  /**
+   * Onyx: this sign-in is a machine's setup, which makes the machine the person's own site right
+   * after: the approval page then goes to the org's sites, where it appears
+   */
+  site_follows: z.union([z.boolean(), z.enum(["true", "false"])]).optional(),
 })
 export type DeviceAuthorizationRequest = z.infer<typeof deviceAuthorizationRequest>
 
@@ -99,6 +106,12 @@ export interface TokenExchangeResponse {
   scope: string
   /** Onyx: the run's agent, which its runner is and its writes are by */
   agent_id: string
+  /**
+   * Onyx: this server keeps a run's live key per set of scopes, so a run can hold one that only
+   * runs beside the one its agents work with. A server without it replaces a run's key at every
+   * exchange, whatever its scopes
+   */
+  per_scope_keys?: boolean
 }
 
 /** The RFC's errors while polling, and after. */
@@ -116,11 +129,14 @@ export const deviceApprovalInput = z.object({
   userCode: z.string().min(8).max(20),
   orgId: z.string().uuid(),
   scopes: z.array(scope).optional(),
-  /** a site-runner's request (admins only): an existing site to re-approve, or a new site's name */
+  /**
+   * a site-runner's request (admins only): an existing site to re-approve, or a new site's name and
+   * its icon (a Lucide icon's name; none: the app's default)
+   */
   site: z
     .union([
       z.object({ id: z.string().uuid() }).strict(),
-      z.object({ name: z.string().trim().min(1).max(100) }).strict(),
+      z.object({ name: z.string().trim().min(1).max(100), icon: iconName.optional() }).strict(),
     ])
     .optional(),
 })

@@ -58,6 +58,7 @@ real_endpoint=""
 if [ "$real" = 1 ]; then
   real_endpoint=',
     { "type": "arm.real", "site": true, "capacity": 1, "timeoutS": 900, "guide": "README.md",
+      "scorer": "python3 onyx/endpoints/score.py",
       "label": "the real arm, through the agent runner on its Orin, run by a site: runs experiment.py, sent home before and after; one at a time; the only way to find where the tags really are" }'
 fi
 cat > "$dir/calib/onyx/research.json" <<JSON
@@ -80,11 +81,11 @@ cat > "$dir/calib/onyx/research.json" <<JSON
   ],
   "endpoints": [
     { "type": "arm.sim", "site": true, "capacity": $sim_units, "timeoutS": 900, "guide": "README.md",
+      "scorer": "python3 onyx/endpoints/score.py",
       "label": "the Onyx arm in MuJoCo behind its joint server, with its camera and the tags where scene.json says, run by a site: runs experiment.py, and scores the calibration against the sim arm's hidden truth" }$real_endpoint
   ],
   "models": { "base": "sonnet", "varop": "sonnet", "worker": "sonnet", "ghost": "haiku" },
   "workers": $workers,
-  "experimentsPerTask": 3,
   "minutes": $minutes
 }
 JSON
@@ -95,6 +96,7 @@ cat > "$dir/site.toml" <<TOML
 server = "${ONYX_API_URL:-http://localhost:3000}"
 state_dir = "$dir/site-state"
 health_interval_s = 60
+slots = 1  # compute, for the experiments' scoring: it runs where the record is
 
 [files]
 bind = "127.0.0.1:7443"
@@ -102,7 +104,7 @@ public_url = "http://localhost:7443"
 insecure_http = true  # development only
 
 [policy]
-unit_types = ["arm.sim"$([ "$real" = 1 ] && echo ', "arm.real"')]
+unit_types = ["arm.sim", "onyx.compute"$([ "$real" = 1 ] && echo ', "arm.real"')]
 max_deadline_s = 900
 
 [repos.calib]

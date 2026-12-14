@@ -1,6 +1,7 @@
 """
 The smoke bench: times solver.count_primes against a fixed trial-division reference, after checking
-it on known counts. Standard library only. Prints its log, then a last line `METRICS {json}`.
+it on known counts. Standard library only. Prints its log and leaves what it measured in
+`$ONYX_OUT/measured.json`: it judges nothing, score.py does, from that file.
 
     python3 onyx/endpoints/bench.py
 """
@@ -34,15 +35,23 @@ def best_of(fn, n: int, runs: int = 3) -> float:
     return best
 
 
+def leave(measured: dict) -> None:
+    """What was measured, for the scorer (score.py): the run's record."""
+    print("measured " + json.dumps(measured))
+    if os.environ.get("ONYX_OUT"):
+        with open(os.path.join(os.environ["ONYX_OUT"], "measured.json"), "w") as f:
+            json.dump(measured, f)
+
+
 def main() -> int:
+    checks = {**KNOWN, N: EXPECTED}
     try:
         from solver import count_primes
     except Exception as e:
         print(f"solver.py doesn't import: {e!r}")
-        print("METRICS " + json.dumps({"smoke.valid_fraction": 0.0}))
-        return 1
+        leave({"valid": 0, "checks": len(checks)})
+        return 0
 
-    checks = {**KNOWN, N: EXPECTED}
     valid = 0
     for n, want in checks.items():
         try:
@@ -54,17 +63,15 @@ def main() -> int:
             valid += 1
         else:
             print(f"count_primes({n}) = {got}, want {want}")
-    fraction = valid / len(checks)
     print(f"valid on {valid} of {len(checks)} known counts")
-    if fraction < 1:
-        print("METRICS " + json.dumps({"smoke.valid_fraction": fraction, "smoke.speedup": 0.0}))
+    if valid < len(checks):
+        leave({"valid": valid, "checks": len(checks)})
         return 0
 
     ref = best_of(reference, N)
     mine = best_of(count_primes, N)
-    speedup = ref / max(mine, 1e-9)
-    print(f"reference {ref * 1000:.1f} ms, solver {mine * 1000:.3f} ms, speedup {speedup:.2f}x")
-    print("METRICS " + json.dumps({"smoke.valid_fraction": 1.0, "smoke.speedup": speedup}))
+    print(f"reference {ref * 1000:.1f} ms, solver {mine * 1000:.3f} ms")
+    leave({"valid": valid, "checks": len(checks), "reference_s": ref, "solver_s": mine})
     return 0
 
 

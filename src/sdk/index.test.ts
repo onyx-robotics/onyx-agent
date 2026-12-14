@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test"
 
-import { OnyxApiError, OnyxClient, OnyxNetworkError, uuidv7 } from "./index"
+import {
+  JOB_BATCH_MAX,
+  OnyxApiError,
+  OnyxClient,
+  OnyxNetworkError,
+  parseRetryAfterMs,
+  recordFiles,
+  RETRY_AFTER_MAX_MS,
+  uuidv7,
+} from "./index"
 
 function fakeFetch(responses: (Response | Error)[]) {
   const calls: { url: string; init: RequestInit }[] = []
@@ -209,4 +218,283 @@ test("uploadFile sends the file's bytes as they are, and what it is in the query
   expect((f.calls[0]!.init.headers as Record<string, string>)["content-type"]).toBe(
     "application/octet-stream"
   )
+})
+
+const auth = (c: { init: RequestInit }) => (c.init.headers as Record<string, string>).authorization
+const refused = () =>
+  fail(401, { error: { code: "unauthorized", message: "invalid, expired or revoked API key" } })
+
+test("a refused token is renewed once and the request sent again with the new one", async () => {
+  const f = fakeFetch([refused(), ok(result), ok(result)])
+  const asked: string[] = []
+  const c = new OnyxClient({
+    baseUrl: "http://x",
+    token: "old",
+    fetch: f.impl,
+    renewToken: async (was) => {
+      asked.push(was)
+      return "new"
+    },
+  })
+  await c.ingest({ items: [{ type: "experiment", name: "a" }] })
+  expect(asked).toEqual(["old"])
+  expect(f.calls.map(auth)).toEqual(["Bearer old", "Bearer new"])
+  // the same write both times, under one Idempotency-Key
+  expect(new Set(f.calls.map((x) => x.init.body)).size).toBe(1)
+  expect(
+    new Set(f.calls.map((x) => (x.init.headers as Record<string, string>)["idempotency-key"])).size
+  ).toBe(1)
+  // and the client goes on with the new one
+  await c.ingest({ items: [{ type: "experiment", name: "b" }] })
+  expect(auth(f.calls[2]!)).toBe("Bearer new")
+  expect(asked).toHaveLength(1)
+})
+
+test("a token still refused after its renewal is the request's error: one renewal, no loop", async () => {
+  const f = fakeFetch([refused(), refused()])
+  let asked = 0
+  const c = new OnyxClient({
+    baseUrl: "http://x",
+    token: "old",
+    fetch: f.impl,
+    renewToken: async () => `new-${++asked}`,
+  })
+  await expect(c.me()).rejects.toMatchObject({ status: 401 })
+  expect(asked).toBe(1)
+  expect(f.calls).toHaveLength(2)
+})
+
+test("with no other token to go on with, a refusal isn't sent again", async () => {
+  for (const renewToken of [
+    undefined,
+    async () => undefined,
+    async (was: string) => was,
+    async () => Promise.reject(new Error("not signed in")),
+  ]) {
+    const f = fakeFetch([refused()])
+    const c = new OnyxClient({ baseUrl: "http://x", token: "old", fetch: f.impl, renewToken })
+    await expect(c.me()).rejects.toMatchObject({ status: 401 })
+    expect(f.calls).toHaveLength(1)
+  }
+})
+
+test("jobsStatus deduplicates and chunks requests at 500 IDs per POST /api/v1/jobs/status", async () => {
+  const ids = Array.from(
+    { length: 650 },
+    (_, i) => `01a20000-0000-7000-8000-${String(i).padStart(12, "0")}`
+  )
+  const f = fakeFetch([
+    ok({
+      jobs: [
+        {
+          id: ids[0],
+          status: "running",
+          attempt: 1,
+          outcome: null,
+          failure: null,
+          reason: null,
+          unitId: null,
+          startedAt: null,
+          endedAt: null,
+          folded: false,
+          metrics: {},
+          manifestLocator: null,
+          refs: [],
+        },
+      ],
+    }),
+    ok({
+      jobs: [
+        {
+          id: ids[500],
+          status: "ended",
+          attempt: 1,
+          outcome: "succeeded",
+          failure: null,
+          reason: null,
+          unitId: null,
+          startedAt: null,
+          endedAt: null,
+          folded: true,
+          metrics: { acc: 0.9 },
+          manifestLocator: null,
+          refs: [],
+        },
+      ],
+    }),
+  ])
+  const c = new OnyxClient({ baseUrl: "http://x", token: "k", fetch: f.impl })
+  // empty list issues zero requests
+  expect(await c.jobsStatus([])).toEqual({ jobs: [] })
+  expect(f.calls).toHaveLength(0)
+
+  // duplicate IDs collapsed, 650 unique IDs split into 500 + 150
+  const res = await c.jobsStatus([...ids, ids[0]!, ids[1]!])
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[0]!.url).toBe("http://x/api/v1/jobs/status")
+  expect(JSON.parse(f.calls[0]!.init.body as string).ids).toHaveLength(500)
+  expect(JSON.parse(f.calls[1]!.init.body as string).ids).toHaveLength(150)
+  expect(res.jobs).toHaveLength(2)
+  expect(res.jobs[1]!.metrics).toEqual({ acc: 0.9 })
+})
+
+test("presignCasBlobs and readCasBlobs post to the CAS storage endpoints", async () => {
+  const sha = "a".repeat(64)
+  const f = fakeFetch([
+    ok({
+      bucket: "onyx-blobs",
+      blobs: [
+        {
+          sha256: sha,
+          exists: false,
+          locator: `s3://onyx-blobs/${sha}`,
+          upload: { url: "https://s3/put", headers: {} },
+        },
+      ],
+      expiresAt: "2026-12-10T20:00:00.000Z",
+    }),
+    ok({
+      blobs: [{ sha256: sha, url: "https://s3/get", locator: `s3://onyx-blobs/${sha}` }],
+      expiresAt: "2026-12-10T20:00:00.000Z",
+    }),
+  ])
+  const c = new OnyxClient({ baseUrl: "http://x", token: "k", fetch: f.impl })
+  const pre = await c.presignCasBlobs([{ sha256: sha, size: 123, kind: "patch" }])
+  expect(pre.bucket).toBe("onyx-blobs")
+  expect(pre.blobs[0]!.exists).toBe(false)
+  expect(f.calls[0]!.url).toBe("http://x/api/v1/storage/blobs/presign")
+
+  const rd = await c.readCasBlobs([sha, sha])
+  expect(f.calls[1]!.url).toBe("http://x/api/v1/storage/blobs/read")
+  expect(JSON.parse(f.calls[1]!.init.body as string).sha256s).toEqual([sha])
+  expect(rd.blobs[0]!.url).toBe("https://s3/get")
+})
+
+test("commitCasBlobs posts to POST /api/v1/storage/blobs/commit and supports optional spaceId/job", async () => {
+  const sha = "b".repeat(64)
+  const spaceId = uuidv7()
+  const f = fakeFetch([ok({ committed: [sha], missing: [] })])
+  const c = new OnyxClient({ baseUrl: "http://x", token: "k", fetch: f.impl })
+
+  expect(await c.commitCasBlobs([])).toEqual({ committed: [], missing: [] })
+  expect(f.calls).toHaveLength(0)
+
+  const res = await c.commitCasBlobs([{ sha256: sha, size: 456, kind: "patch" }], { spaceId })
+  expect(res).toEqual({ committed: [sha], missing: [] })
+  expect(f.calls).toHaveLength(1)
+  expect(f.calls[0]!.url).toBe("http://x/api/v1/storage/blobs/commit")
+  expect(JSON.parse(f.calls[0]!.init.body as string)).toEqual({
+    spaceId,
+    blobs: [{ sha256: sha, size: 456, kind: "patch" }],
+  })
+})
+
+test("Retry-After handles HTTP-date, delta-seconds, upper cap, and garbage without NaN retry storm", async () => {
+  const now = Date.parse("2026-12-11T12:00:00.000Z")
+  expect(parseRetryAfterMs(null, now)).toBe(0)
+  expect(parseRetryAfterMs("", now)).toBe(0)
+  expect(parseRetryAfterMs("0", now)).toBe(0)
+  expect(parseRetryAfterMs("-5", now)).toBe(0)
+  expect(parseRetryAfterMs("4", now)).toBe(4000)
+  expect(parseRetryAfterMs("9999", now)).toBe(RETRY_AFTER_MAX_MS)
+  // Valid RFC 9110 HTTP-date 5 seconds in the future
+  expect(parseRetryAfterMs("Fri, 11 Dec 2026 12:00:05 GMT", now)).toBe(5000)
+  // HTTP-date far in the future is capped at RETRY_AFTER_MAX_MS
+  expect(parseRetryAfterMs("Fri, 11 Dec 2026 14:00:00 GMT", now)).toBe(RETRY_AFTER_MAX_MS)
+  // Past HTTP-date or unparseable garbage never produces NaN
+  expect(parseRetryAfterMs("Fri, 11 Dec 2026 11:59:00 GMT", now)).toBe(0)
+  expect(parseRetryAfterMs("not-a-date", now)).toBe(0)
+  expect(parseRetryAfterMs("Infinity", now)).toBe(0)
+
+  // Integration check on OnyxClient.request with HTTP-date and garbage Retry-After headers
+  const futureDate = new Date(Date.now() + 5_000).toUTCString()
+  const f = fakeFetch([
+    fail(429, { error: { message: "rate limited" } }, { "retry-after": futureDate }),
+    fail(429, { error: { message: "rate limited" } }, { "retry-after": "garbage-value" }),
+    ok(result),
+  ])
+  const slept: number[] = []
+  const c = new OnyxClient({
+    baseUrl: "http://x",
+    apiKey: "k",
+    fetch: f.impl,
+    maxRetries: 3,
+    sleep: async (ms) => void slept.push(ms),
+  })
+  await c.ingest({ items: [{ type: "experiment", name: "a" }] })
+  expect(slept).toHaveLength(2)
+  // HTTP-date honored (~5s, definitely not NaN or 0ms)
+  expect(Number.isFinite(slept[0])).toBe(true)
+  expect(slept[0]!).toBeGreaterThanOrEqual(3_500)
+  expect(slept[0]!).toBeLessThanOrEqual(RETRY_AFTER_MAX_MS)
+  // Garbage Retry-After falls back to positive finite exponential backoff (not NaN)
+  expect(Number.isFinite(slept[1])).toBe(true)
+  expect(slept[1]!).toBeGreaterThan(0)
+})
+
+test("submitJobs and cancelJobs chunk automatically at 1,000 items max", async () => {
+  const total = JOB_BATCH_MAX * 2 + 350
+  const jobs = Array.from({ length: total }, (_, i) => ({
+    id: `01a30000-0000-7000-8000-${String(i).padStart(12, "0")}`,
+    on: "onyx.compute",
+    name: `job-${i}`,
+  }))
+  const fSubmit = fakeFetch([
+    ok({ jobs: jobs.slice(0, 1000).map((j) => ({ id: j.id, duplicate: false })) }),
+    ok({ jobs: jobs.slice(1000, 2000).map((j) => ({ id: j.id, duplicate: false })) }),
+    ok({ jobs: jobs.slice(2000).map((j) => ({ id: j.id, duplicate: false })) }),
+  ])
+  const cSubmit = new OnyxClient({ baseUrl: "http://x", token: "k", fetch: fSubmit.impl })
+  expect(await cSubmit.submitJobs([])).toEqual({ jobs: [] })
+  expect(fSubmit.calls).toHaveLength(0)
+
+  const submitted = await cSubmit.submitJobs(jobs)
+  expect(fSubmit.calls).toHaveLength(3)
+  expect(fSubmit.calls.map((c) => JSON.parse(c.init.body as string).jobs.length)).toEqual([
+    1000, 1000, 350,
+  ])
+  expect(submitted.jobs).toHaveLength(total)
+
+  const ids = jobs.map((j) => j.id)
+  const fCancel = fakeFetch([
+    ok({ jobs: ids.slice(0, 1000).map((id) => ({ id, state: "ended" })) }),
+    ok({ jobs: ids.slice(1000, 2000).map((id) => ({ id, state: "ended" })) }),
+    ok({ jobs: ids.slice(2000).map((id) => ({ id, state: "ended" })) }),
+  ])
+  const cCancel = new OnyxClient({ baseUrl: "http://x", token: "k", fetch: fCancel.impl })
+  expect(await cCancel.cancelJobs([])).toEqual({ jobs: [] })
+  expect(fCancel.calls).toHaveLength(0)
+
+  // Duplicate IDs collapsed and split into 1000 + 1000 + 350
+  const cancelled = await cCancel.cancelJobs([...ids, ids[0]!, ids[1]!], "stop")
+  expect(fCancel.calls).toHaveLength(3)
+  expect(fCancel.calls.map((c) => JSON.parse(c.init.body as string).ids.length)).toEqual([
+    1000, 1000, 350,
+  ])
+  expect(cancelled.jobs).toHaveLength(total)
+})
+
+test("record downloads sign pages on demand, preserve siblings and handle an older listing", async () => {
+  const hash = "a".repeat(64)
+  const manifest = { path: "_onyx/manifest.json", stored: true, contentHash: hash }
+  const sibling = { path: "trace" }
+  const list = { site: null, dir: null, files: [manifest, sibling] }
+  const f = fakeFetch([
+    ok(list),
+    ok({ files: [{ path: "a" }], nextOffset: 500 }),
+    ok({ files: [{ path: "b" }, sibling], nextOffset: null }),
+    ok(list),
+    ok({ files: [], nextOffset: 0 }),
+  ])
+  const client = new OnyxClient({ baseUrl: "http://x", apiKey: "onyx_sk_k", fetch: f.impl })
+  const listed = await client.jobFiles("id")
+  const files = recordFiles(client, "id", listed)
+  expect((await files.next()).value).toEqual({ path: "a" })
+  expect(f.calls).toHaveLength(2)
+  const rest = []
+  for await (const entry of files) rest.push(entry.path)
+  expect(rest).toEqual(["b", "trace"])
+  expect(f.calls[2]!.url).toEndWith(`?manifest=${hash}&offset=500`)
+  expect((await recordFiles(client, "id", listed).next()).value).toEqual(manifest)
+  await expect(recordFiles(client, "id", listed).next()).rejects.toThrow("cursor")
 })

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes the smoke test project: a git remote (bare) and a working clone with a slow solver.py, the
-# bench endpoint's driver and guide, and a short onyx/research.json for the given coding agent.
+# bench endpoint's program, scorer and guide, and a short onyx/research.json for the given coding agent.
 # Nightly CI runs it once per agent (.github/workflows/nightly-research.yml) to catch bugs in
 # `onyx research` end to end; it needs only git and python3.
 #
@@ -40,7 +40,8 @@ cat > "$dir/smoke/onyx/research.json" <<JSON
       "type": "smoke.bench",
       "label": "count_primes timed against trial division at n = 60,000",
       "guide": "onyx/endpoints/bench.md",
-      "driver": "python3 onyx/endpoints/bench.py",
+      "run": "python3 onyx/endpoints/bench.py",
+      "scorer": "python3 onyx/endpoints/score.py",
       "capacity": 1,
       "timeoutS": 60
     }
@@ -48,7 +49,6 @@ cat > "$dir/smoke/onyx/research.json" <<JSON
   "agent": "$agent",
   "models": $models,
   "workers": $workers,
-  "experimentsPerTask": 2,
   "minutes": $minutes
 }
 JSON

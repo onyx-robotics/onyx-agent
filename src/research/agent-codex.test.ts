@@ -28,12 +28,11 @@ EOF_EVENTS
 `
   )
   chmodSync(bin, 0o755)
-  process.env.PATH = `${dir}:${process.env.PATH}`
   const run: AgentRun = {
     agent: "codex",
     prompt: "hi",
     cwd: dir,
-    env: { ONYX_RESEARCH_RUN: "/runs/r" },
+    env: { PATH: `${dir}:${process.env.PATH}`, ONYX_RESEARCH_RUN: "/runs/r" },
     log: join(dir, "agent.log"),
     tools: workerTools(),
   }

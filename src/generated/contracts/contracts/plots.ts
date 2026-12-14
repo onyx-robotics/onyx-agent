@@ -54,6 +54,13 @@ export const plotFrameQuery = z.strictObject({
 })
 export type PlotFrameQueryInput = z.input<typeof plotFrameQuery>
 
+/** Packed binary plot frame request (`POST /views/plot/frame-bin`): same body as `plotFrameQuery` plus optional x/y axis keys. */
+export const plotFrameBinQuery = plotFrameQuery.extend({
+  x: fieldKey.optional(),
+  y: fieldKey.optional(),
+})
+export type PlotFrameBinQueryInput = z.input<typeof plotFrameBinQuery>
+
 /**
  * What's picked, as a request names it: its scope's lanes (with a solo lane, that one) and a
  * brush, a lasso (on the axes' scales: log₁₀ on a log scale) or ids. An order axis is picked as

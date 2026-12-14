@@ -68,12 +68,14 @@ TOML
 endpoint_sim() {
   cat <<JSON
     { "type": "arm.sim", "site": true, "capacity": $sim_units, "timeoutS": 600, "guide": "onyx/endpoints/arm.md",
+      "scorer": "python3 onyx/endpoints/score.py",
       "label": "the Onyx arm in MuJoCo behind its joint server, $sim_units of them, run by a site: runs experiment.py" }
 JSON
 }
 endpoint_real() {
   cat <<JSON
     { "type": "arm.real", "site": true, "capacity": 1, "timeoutS": 600, "guide": "onyx/endpoints/arm.md",
+      "scorer": "python3 onyx/endpoints/score.py",
       "label": "the real Onyx arm, through the agent runner on its Orin, run by a site: runs experiment.py, sent home before and after; one at a time" }
 JSON
 }
@@ -113,7 +115,6 @@ $endpoints
   ],
   "models": { "base": "sonnet", "varop": "sonnet", "worker": "sonnet", "ghost": "haiku" },
   "workers": $workers,
-  "experimentsPerTask": 3,
   "minutes": $minutes
 }
 JSON
@@ -123,6 +124,7 @@ cat > "$dir/site.toml" <<TOML
 server = "${ONYX_API_URL:-http://localhost:3000}"
 state_dir = "$dir/site-state"
 health_interval_s = 60
+slots = 1  # compute, for the experiments' scoring: it runs where the record is
 
 [files]
 bind = "127.0.0.1:7443"
@@ -130,7 +132,7 @@ public_url = "http://localhost:7443"
 insecure_http = true  # development only
 
 [policy]
-unit_types = [$types]
+unit_types = [$types, "onyx.compute"]
 max_deadline_s = 900
 
 [repos.arm]

@@ -3,8 +3,8 @@
  * writes to the platform with the run's key, naming the agent that asked as the author
  * (`ONYX_AGENT`), and to the run's directory what the supervisor needs to see.
  */
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { appendFileSync, existsSync, readFileSync } from "node:fs"
+import { basename, join, relative } from "node:path"
 import { parseArgs } from "node:util"
 
 import { FILE_MAX_BYTES } from "../generated/contracts/contracts"
@@ -13,26 +13,21 @@ import type { OnyxClient } from "../sdk"
 
 import { NO_TOOLS, runAgent } from "./agents"
 import { loadConfig, type LoadedConfig, modelFor } from "./config"
-import { changedPaths, commitAndPush, measurementOf } from "./git"
+import {
+  changedPaths,
+  measurementOf,
+  resolveRemoteBaseAsync,
+  submitCodePatch,
+  submitCommitPatch,
+  type CodePatchRef,
+} from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
-import { runFromEnv, type ExperimentResult, type RunDir } from "./state"
+import { experimentJobs, gateScoring, scored, scoringOf } from "./stages"
+import { runFromEnv, type Board, type WorkerAdmission, type RunDir } from "./state"
 
-export interface Board {
-  tracks: { id: string; name: string; why: string; status: string; weight: number }[]
-  hypotheses: {
-    id: string
-    title: string
-    track: string
-    task: string
-    priority: number
-    base: string | null
-    at: number
-    /** a measurement hypothesis: it may change how results are measured */
-    measurement?: boolean
-  }[]
-}
+export type { Board } from "./state"
 
 /**
  * At or above this, an insight is close enough that its writer should say how theirs relates: the
@@ -148,20 +143,47 @@ export async function relatedText(onyx: OnyxClient, input: Parameters<OnyxClient
 /** The board as the var-op reads it: slots, tracks, hypotheses with their results, best commits. */
 export function boardText(run: RunDir, cfg: LoadedConfig): string {
   const b = board(run)
-  const s = run.state()
+  const meta = run.store.readMetaFields()
+  if (!meta) throw new Error("No research run")
+  const s = {
+    workers: Object.fromEntries(run.listWorkers().map((w) => [w.task, w] as const)),
+    results: run.store.boardResults(),
+  }
   const lines: string[] = []
-  const left = Math.max(0, Math.round((s.deadline - Date.now()) / 60_000))
+  const now = Date.now()
+  const left = Math.max(0, Math.round((Number(meta.deadline) - now) / 60_000))
+  const last = run.read<WorkerAdmission>("worker-admission.json")
+  const admission =
+    last && last.campaign === meta.campaign && last.requested === cfg.workers ? last : null
+  const capacity = admission?.capacity ?? cfg.workers
   // only a turn running holds a slot: a worker waiting on its experiments holds none
   const workers = Object.values(s.workers)
   const inSlots = workers.filter((w) => w.phase === "running" || w.phase === "starting").length
   const backInLine = workers.filter((w) => w.phase === "queued").length
   const waiting = workers.filter((w) => w.phase === "waiting").length
   const queuedNew = b.hypotheses.filter((h) => !s.workers[h.task]).length
-  const free = Math.max(0, cfg.workers - inSlots - backInLine - queuedNew)
+  const free =
+    admission?.reason || now >= Number(meta.deadline)
+      ? 0
+      : Math.max(0, capacity - inSlots - backInLine - queuedNew)
   lines.push(`Time limit per experiment (a hard cutoff): ${limitsText(timeLimits(run, cfg))}.`)
   lines.push(
-    `${left} minutes of proposing left. ${cfg.workers} worker slots: ${inSlots} running a turn now, ${backInLine} workers back in line for one, ${queuedNew} new hypotheses queued; ${waiting} workers waiting on experiments hold no slot.${free ? ` ${free} slots will sit idle: queue at least ${free} more hypotheses.` : ""}`
+    `${left} minutes of proposing left. ${cfg.workers} worker slots requested, ${capacity} effective. ${inSlots} running or starting, ${backInLine} resuming, ${queuedNew} new hypotheses queued. ${waiting} waiting for experiments hold no slot.${free ? ` ${free} slots will sit idle. Queue at least ${free} more hypotheses.` : ""}`
   )
+  if (admission?.reason)
+    lines.push(
+      `New turns held back as of ${new Date(admission.since).toISOString()} due to ${admission.reason}.`
+    )
+  let oldest = now
+  for (const w of workers) {
+    if (w.phase === "queued") oldest = Math.min(oldest, w.queuedSince ?? now)
+    if (w.phase !== "waiting") continue
+    oldest = Math.min(oldest, w.waitingSince ?? now)
+  }
+  if (oldest < now)
+    lines.push(
+      `Oldest observed wait for results or a resumed turn is ${Math.floor((now - oldest) / 1000)} s.`
+    )
   const taskState = (task: string) => {
     const w = s.workers[task]
     return w
@@ -207,9 +229,13 @@ export function boardText(run: RunDir, cfg: LoadedConfig): string {
   const ok = Object.values(s.results).filter(
     (r) => r.outcome === "succeeded" && (r.kind ?? "measure") !== "diagnose"
   )
-  const byMeasurement = new Map<string, ExperimentResult[]>()
-  for (const r of ok)
-    byMeasurement.set(r.measurement ?? "-", [...(byMeasurement.get(r.measurement ?? "-") ?? []), r])
+  const byMeasurement = new Map<string, typeof ok>()
+  for (const r of ok) {
+    const key = r.measurement ?? "-"
+    const group = byMeasurement.get(key)
+    if (group) group.push(r)
+    else byMeasurement.set(key, [r])
+  }
   if (!byMeasurement.size) byMeasurement.set("-", [])
   for (const [measured, rs] of byMeasurement) {
     if (several) lines.push(`Measured by ${measured}:`)
@@ -232,13 +258,16 @@ export function boardText(run: RunDir, cfg: LoadedConfig): string {
 
 // ---------------------------------------------------------------- commands
 
-const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<string> }> = {
+const COMMANDS: Record<
+  string,
+  { help: string; run: (args: string[], openEnv: () => Env) => Promise<string> }
+> = {
   aspect: {
     help: 'aspect "<name>" "<description>": an aspect of the system (base agent)',
-    async run(args) {
+    async run(args, openEnv) {
       const [name, description] = args
       if (!name) throw new Usage("aspect needs a name")
-      const e = env()
+      const e = openEnv()
       const key = aspectKey(name)
       const there = await e.onyx.resolve({ system: SOURCE, key }).catch(() => null)
       if (there) return `exists: ${there.id} "${name}" (use it)`
@@ -254,15 +283,15 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   board: {
     help: "board: tracks, hypotheses, results and the best commits (var-op)",
-    async run() {
-      const e = env()
+    async run(_args, openEnv) {
+      const e = openEnv()
       return boardText(e.run, e.cfg)
     },
   },
 
   track: {
     help: 'track open "<name>" --why "<text>" [--weight w] | track set <track> [--weight w] [--status s] (var-op)',
-    async run(args) {
+    async run(args, openEnv) {
       const [verb, ...rest] = args
       const { values: o, positionals } = parseArgs({
         args: rest,
@@ -273,7 +302,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
           status: { type: "string" },
         },
       })
-      const e = env()
+      const e = openEnv()
       const s = e.run.state()
       const b = board(e.run)
       if (verb === "open") {
@@ -325,7 +354,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   propose: {
     help: 'propose --track <track> --title "<hypothesis>" --why "<text>" [--base <commit>] [--informed-by ids] [--reworks <hypothesis>] [--about "aspect,..."] [--priority n] [--measurement] (var-op; --measurement: it changes how results are measured)',
-    async run(args) {
+    async run(args, openEnv) {
       const { values: o } = parseArgs({
         args,
         options: {
@@ -342,7 +371,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       })
       if (!o.track || !o.title || !o.why)
         throw new Usage("propose needs --track, --title and --why")
-      const e = env()
+      const e = openEnv()
       const b = board(e.run)
       const track = b.tracks.find((t) => t.id === o.track || t.id.endsWith(o.track!))
       if (!track) throw new Usage(`no track ${o.track}: open one first`)
@@ -421,8 +450,8 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   withdraw: {
     help: "withdraw <hypothesis>: drop one that's still queued (var-op)",
-    async run(args) {
-      const e = env()
+    async run(args, openEnv) {
+      const e = openEnv()
       const b = board(e.run)
       const h = b.hypotheses.find((x) => x.id === args[0] || x.id.endsWith(args[0] ?? "-"))
       if (!h) throw new Usage(`no hypothesis ${args[0]}`)
@@ -445,13 +474,13 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   related: {
     help: 'related "<text>" | related --item <id> [--types note,hypothesis] [--limit n]',
-    async run(args) {
+    async run(args, openEnv) {
       const { values: o, positionals } = parseArgs({
         args,
         allowPositionals: true,
         options: { item: { type: "string" }, types: { type: "string" }, limit: { type: "string" } },
       })
-      const e = env()
+      const e = openEnv()
       const text = await relatedText(e.onyx, {
         ...(o.item ? { item: o.item } : { q: positionals.join(" ") }),
         types: list(o.types),
@@ -463,11 +492,11 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   ask: {
     help: 'ask <insight or agent> "<question>": ask the worker that wrote it',
-    async run(args) {
+    async run(args, openEnv) {
       const [ref, ...q] = args
       const question = q.join(" ")
       if (!ref || !question) throw new Usage('ask <insight or agent> "<question>"')
-      const e = env()
+      const e = openEnv()
       const s = e.run.state()
       const item = (await e.onyx.getEntity(ref)) as {
         id: string
@@ -478,10 +507,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const author =
         item.type === "ai_agent" ? item.id : (item.createdBy ?? item.created_by ?? null)
       if (!author) return "that item has no author to ask"
-      const statePath = e.run.path("ghosts", `${author}.md`)
-      if (!existsSync(statePath))
+      const state = e.run.readGhost(author)
+      if (state === null)
         return "its author left no state to answer from (it may still be working, or be from another machine's run)"
-      const state = readFileSync(statePath, "utf8")
       const agentItem = (await e.onyx.getEntity(author)) as { name?: string }
       const r = await runAgent({
         agent: e.cfg.agent,
@@ -502,8 +530,8 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   journal: {
     help: 'journal "<note>": the var-op\'s own notes',
-    async run(args) {
-      const e = env()
+    async run(args, openEnv) {
+      const e = openEnv()
       appendFileSync(
         e.run.path("journal.md"),
         `\n- ${new Date().toISOString().slice(11, 16)} ${args.join(" ")}`
@@ -514,7 +542,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   experiment: {
     help: `experiment --endpoint <type> --kind ${EXPERIMENT_KINDS.join("|")} -m "<what it tests>" [--packet <repo path>] (worker)`,
-    async run(args) {
+    async run(args, openEnv) {
       const { values: o } = parseArgs({
         args,
         options: {
@@ -527,7 +555,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const kind = o.kind ?? "measure"
       if (!EXPERIMENT_KINDS.includes(kind))
         throw new Usage(`--kind: ${EXPERIMENT_KINDS.join(", ")}`)
-      const e = env()
+      const e = openEnv()
       const task = process.env.ONYX_TASK
       if (!task) throw new Usage("experiment is a worker's command")
       const ep =
@@ -536,23 +564,82 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       if (!ep)
         throw new Usage(`--endpoint: one of ${e.cfg.endpoints.map((x) => x.type).join(", ")}`)
       if (!o.m) throw new Usage('-m "<what this experiment tests>"')
-      const w = e.run.state().workers[task]
+      const w = e.run.getWorker(task)
       if (!w) throw new Error(`no worker for task ${task}`)
+      const rawSpaceId = w.spaceId ?? (e.run.store.readMetaFields()?.spaceId as string | undefined)
+      const casSpaceId = rawSpaceId && UUID.test(rawSpaceId) ? rawSpaceId : undefined
+      const casJobId = UUID.test(task) ? task : undefined
       const pending = e.run.read<string[]>(`workers/${task}/pending.json`) ?? []
-      const done = w.experiments.length + pending.length
-      if (done >= e.cfg.experimentsPerTask)
-        return `You've reached the run's ceiling of ${e.cfg.experimentsPerTask} experiments for one hypothesis. Record your insights, including what you'd test next and why, and finish: the var-op can give a follow-up its own hypothesis.`
       if (o.packet && !existsSync(join(w.worktree, o.packet)))
         throw new Usage(
           `--packet ${o.packet}: no such file in your worktree (write packets in ${PACKETS_DIR}/)`
         )
-      const touched = w.measurement ? [] : changedPaths(w.worktree, w.baseCommit, e.cfg.measurement)
+      // the config is part of the measurement: the site runs an endpoint as the commit's config says
+      const measured = [...e.cfg.measurement, relative(e.cfg.root, e.cfg.path)]
+      const scorerPaths = [...new Set([...measured, "onyx/research.json"])]
+      const touched = w.measurement ? [] : changedPaths(w.worktree, w.baseCommit, measured)
       if (touched.length)
         throw new Usage(
           `your change touches the measurement (${touched.join(", ")}): only a measurement hypothesis may change how results are measured. Put those files back as they were at ${w.baseCommit.slice(0, 10)} (git diff shows what changed), and if you think the measurement should change, say why in an insight or at the end of your turn: the var-op can propose it`
         )
-      const commit = commitAndPush(w.worktree, w.branch, o.m)
+      const resolvedRemoteBase = w.originBaseCommit
+        ? {
+            commit: w.originBaseCommit,
+            ref: w.originBaseRef ?? e.cfg.baseBranch,
+            reachable: true,
+          }
+        : await resolveRemoteBaseAsync(w.worktree, w.baseCommit, e.cfg.baseBranch)
+      const submitted = await submitCodePatch({
+        onyx: e.onyx,
+        repo: e.cfg.remote,
+        baseCommit: w.baseCommit,
+        ...(resolvedRemoteBase.reachable ? { remoteBaseCommit: resolvedRemoteBase.commit } : {}),
+        baseBranch: resolvedRemoteBase.ref ?? e.cfg.baseBranch,
+        worktree: w.worktree,
+        branch: w.branch,
+        message: o.m,
+        ...(casSpaceId ? { spaceId: casSpaceId } : {}),
+        ...(casJobId ? { job: casJobId } : {}),
+      })
+      const commit = submitted.commit
       const measurement = measurementOf(w.worktree, commit, e.cfg.measurement)
+      // Ensure `scoringJob` always references a remote-reachable commit or CAS patch (never an
+      // unpushed local CAS base commit from a stacked hypothesis).
+      let scorer = w.measurement ? commit : w.baseCommit
+      let scorerCode: CodePatchRef | undefined
+      let scorerRef: string | undefined =
+        submitted.mode === "cas" ? (submitted.code?.ref ?? e.cfg.baseBranch) : w.branch
+      if (!w.measurement && submitted.mode === "cas" && resolvedRemoteBase.reachable) {
+        if (w.baseCommit === resolvedRemoteBase.commit) {
+          scorer = resolvedRemoteBase.commit
+          scorerRef = resolvedRemoteBase.ref ?? e.cfg.baseBranch
+        } else {
+          const baseMeas = measurementOf(w.worktree, w.baseCommit, scorerPaths)
+          const originMeas = measurementOf(w.worktree, resolvedRemoteBase.commit, scorerPaths)
+          if (baseMeas === originMeas) {
+            scorer = resolvedRemoteBase.commit
+            scorerRef = resolvedRemoteBase.ref ?? e.cfg.baseBranch
+          } else {
+            const patchRef = await submitCommitPatch({
+              onyx: e.onyx,
+              repo: e.cfg.remote,
+              remoteBaseCommit: resolvedRemoteBase.commit,
+              baseBranch: resolvedRemoteBase.ref ?? e.cfg.baseBranch,
+              worktree: w.worktree,
+              targetCommit: w.baseCommit,
+              ...(casSpaceId ? { spaceId: casSpaceId } : {}),
+              ...(casJobId ? { job: casJobId } : {}),
+            })
+            if (!patchRef) {
+              throw new Error(
+                `failed to upload CAS scorer patch for stacked base commit ${w.baseCommit.slice(0, 10)} (measurement or onyx/research.json differs from remote base ${resolvedRemoteBase.commit.slice(0, 10)}); refusing to fall back to stale remote scorer`
+              )
+            }
+            scorer = w.baseCommit
+            scorerCode = patchRef
+          }
+        }
+      }
       // the campaign's limit as it is now, sent with the experiment: its driver stops it there
       const timeLimit = timeLimits(e.run, e.cfg)[ep.type]!
       const id = e.onyx.newId()
@@ -560,48 +647,116 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       // priority of its next one, so a run using little of the endpoint goes ahead of one using a
       // lot. (Two runs on one site's bench, at equal priority, were served first come: one run's
       // slow experiments held 7 of 8 slots and the other's waited behind them.)
-      const s = e.run.state()
-      let inFlight = 0
-      for (const x of Object.values(s.workers))
-        if (x.phase !== "done")
-          for (const p of e.run.read<string[]>(`workers/${x.task}/pending.json`) ?? [])
-            if (!s.results[p]) inFlight++
-      await e.onyx.submitJobs([
-        {
-          id,
-          type: "experiment",
-          on: ep.type,
-          priority: -inFlight,
-          name: o.m.slice(0, 500),
-          summary: o.m.slice(0, 4000),
-          props: {
-            git_sha: commit,
-            branch: w.branch,
-            base_commit: w.baseCommit,
-            packet: o.packet ?? null,
-            kind,
-            measurement,
-            time_limit_s: timeLimit,
-            endpoint: ep.type,
-            // what a site fetches (python/site-runner, "Writing a driver"); the ref for remotes
-            // that refuse fetching by sha
-            git: { url: e.cfg.remote, commit, ref: w.branch },
-          },
-          links: [
-            { rel: "tests", dst: w.hypothesis },
-            { rel: "performed_by", dst: e.agent },
-          ],
-          createdBy: e.agent,
+      const inFlight = e.run.store.pendingCount()
+      // the experiment is its run (stages.ts), with its scoring by the endpoint's scorer, when it
+      // has one, as a job of its own after it. An endpoint with a run command runs on this
+      // machine's site's compute, which reads the command from the commit; a site's endpoint,
+      // on a unit of its own type
+      const spec = {
+        id,
+        endpoint: ep,
+        remote: e.cfg.remote,
+        commit,
+        branch: w.branch,
+        ...(submitted.mode === "cas" && submitted.code ? { code: submitted.code } : {}),
+        // judged by the measurement it started from (resolved to remote-reachable ref/patch);
+        // a measurement hypothesis, by its own
+        scorer,
+        ...(scorerCode ? { scorerCode } : {}),
+        ...(scorerRef ? { scorerRef } : {}),
+        timeLimits: timeLimits(e.run, e.cfg),
+        name: o.m.slice(0, 500),
+        summary: o.m.slice(0, 4000),
+        props: {
+          base_commit: w.baseCommit,
+          packet: o.packet ?? null,
+          kind,
+          measurement,
+          ...(submitted.patchSha256 ? { patch_sha256: submitted.patchSha256 } : {}),
         },
-      ])
+        // for an endpoint that reads the run's records: which there are, as of now
+        ...(ep.records ? { records: e.run.store.recordIds() } : {}),
+        priority: -inFlight,
+        links: [
+          { rel: "tests", dst: w.hypothesis },
+          { rel: "performed_by", dst: e.agent },
+        ],
+        createdBy: e.agent,
+        newId: () => e.onyx.newId(),
+      }
+      const jobs = experimentJobs(spec)
+      const sent = await e.onyx.submitJobs(jobs)
+      // which endpoint each is on, for the supervisor's backpressure (endpoint by endpoint), and
+      // the jobs around it (its scoring, the gate's run the app put before it), so a run that
+      // ends can cancel all of them and not only the experiment
+      e.run.update<Record<string, string>>(`workers/${task}/endpoints.json`, (on) => ({
+        ...(on ?? {}),
+        [id]: ep.type,
+      }))
+      const stages = [
+        ...jobs.map((j) => j.id),
+        ...sent.jobs.flatMap((j) => (j.gate ? [j.gate.run] : [])),
+      ].filter((j) => j !== id)
+      if (stages.length)
+        e.run.update<Record<string, string[]>>(`workers/${task}/stages.json`, (of) => ({
+          ...(of ?? {}),
+          [id]: stages,
+        }))
+      // its scoring, which the supervisor waits for and reads its metrics from
+      const scoring = scoringOf(jobs, id)
+      if (scoring)
+        e.run.update<Record<string, string>>(`workers/${task}/scorings.json`, (of) => ({
+          ...(of ?? {}),
+          [id]: scoring,
+        }))
+      // a gate on the endpoint's kind of unit: the app put the run behind a run of this commit on
+      // the gate's kind. Record it so the supervisor batch-polls it without extra getEntity calls
+      const gate = sent.jobs.find((j) => j.gate)?.gate
+      if (gate)
+        e.run.update<Record<string, { run: string; on: string }>>(
+          `workers/${task}/gates.json`,
+          (of) => ({
+            ...(of ?? {}),
+            [id]: { run: gate.run, on: gate.on },
+          })
+        )
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
-      return `experiment ${id} queued on ${ep.type} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s. End your turn now: you'll be resumed with its result.`
+      e.run.appendEvent(
+        "experiment_submitted",
+        {
+          endpoint: ep.type,
+          commit,
+          mode: submitted.mode,
+          ...(submitted.patchSha256 ? { patchSha256: submitted.patchSha256 } : {}),
+        },
+        { task, entityId: id }
+      )
+      const simEp = gate && e.cfg.endpoints.find((x) => x.type === gate.on && scored(x))
+      let simScored = false
+      if (gate && simEp) {
+        const scoring = gateScoring(spec, simEp, gate.run)
+        simScored = await e.onyx.submitJobs([scoring]).then(
+          () => true,
+          () => false
+        )
+        if (simScored) {
+          const sims = e.run.read<Record<string, string>>(`workers/${task}/sims.json`) ?? {}
+          e.run.write(`workers/${task}/sims.json`, { ...sims, [id]: scoring.id })
+        }
+      }
+      const gated = gate
+        ? ` ${ep.type} is gated: this commit first runs on ${gate.on}${gate.description ? ` (${gate.description})` : ""}. If that run fails, for example because it was stopped at a limit, this experiment will NOT run on ${ep.type} at all: you'll be told why, with the ${gate.on} run's files.${simScored ? ` The ${gate.on} run is scored too, and you'll get its metrics with the result.` : ""}`
+        : ""
+      const judged = scored(ep)
+        ? "(then scored)"
+        : `(not scored: ${ep.type} has no scorer, so it comes back with its files and no metrics, as information)`
+      return `experiment ${id} queued on ${ep.type} ${judged} at commit ${commit.slice(0, 10)}, time limit ${timeLimit} s.${gated} End your turn now: you'll be resumed with its result.`
     },
   },
 
   insight: {
     help: 'insight --claim "<sentence>" --detail "<evidence>" --kind insight|dead_end|promising_direction|risk --from <experiment,...> [--about "aspect,..."] [--informed-by ids] [--rel <relation>:<id>[:confidence] ...] [--checked]',
-    async run(args) {
+    async run(args, openEnv) {
       const { values: o } = parseArgs({
         args,
         options: {
@@ -618,7 +773,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       if (!o.claim || !o.kind || !o.from)
         throw new Usage("insight needs --claim, --kind and --from")
       if (!NOTE_KINDS.includes(o.kind)) throw new Usage(`--kind: ${NOTE_KINDS.join(", ")}`)
-      const e = env()
+      const e = openEnv()
       if (!o.checked) {
         // every similar insight goes to the worker, who judges how it relates (docs/research.md)
         const near = await e.onyx.related({
@@ -678,7 +833,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   image: {
     help: 'image <file> [<file> ...] [--on <item>] [--caption "<what it shows>"] [--step <n>]: put screenshots or GIFs (PNG, JPEG, GIF, WebP; at most 4 MB each) on an item\'s page for people to see: your hypothesis by default, or an experiment or insight',
-    async run(args) {
+    async run(args, openEnv) {
       const { values: o, positionals: files } = parseArgs({
         args,
         allowPositionals: true,
@@ -692,7 +847,7 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       const step = o.step === undefined ? undefined : Number(o.step)
       if (step !== undefined && !(Number.isInteger(step) && step >= 0))
         throw new Usage("--step: a whole number, 0 or more")
-      const e = env()
+      const e = openEnv()
       const task = process.env.ONYX_TASK
       const on = o.on ?? (task ? e.run.state().workers[task]?.hypothesis : undefined)
       if (!on) throw new Usage("--on <item>: the hypothesis, experiment or insight it belongs to")
@@ -717,12 +872,12 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
 
   finish: {
     help: "finish --state <file> --verdict supported|refuted|unclear: your state, for your ghost; then stop (worker)",
-    async run(args) {
+    async run(args, openEnv) {
       const { values: o } = parseArgs({
         args,
         options: { state: { type: "string" }, verdict: { type: "string" } },
       })
-      const e = env()
+      const e = openEnv()
       const task = process.env.ONYX_TASK
       if (!task) throw new Usage("finish is a worker's command")
       if (!o.verdict || !["supported", "refuted", "unclear"].includes(o.verdict))
@@ -753,8 +908,9 @@ const COMMANDS: Record<string, { help: string; run: (args: string[]) => Promise<
       })
       const w = e.run.state().workers[task]
       if (w && o.verdict !== "unclear") await e.onyx.setStatus(w.hypothesis, o.verdict)
-      writeFileSync(e.run.path("ghosts", `${e.agent}.md`), text)
-      e.run.write(`workers/${task}/finished.json`, { state: id, at: Date.now() })
+      e.run.writeGhost(e.agent, text)
+      e.run.markWorkerFinished(task, id)
+      e.run.appendEvent("worker_finished", { stateId: id, verdict: o.verdict }, { task })
       return "Finished. Your state is saved; end your turn."
     },
   },
@@ -776,8 +932,14 @@ export async function runTool(name: string, args: string[]): Promise<number> {
     console.log(usage)
     return 0
   }
+  const opened: RunDir[] = []
+  const openEnv = (): Env => {
+    const e = env()
+    opened.push(e.run)
+    return e
+  }
   try {
-    console.log(await COMMANDS[name]!.run(args))
+    console.log(await COMMANDS[name]!.run(args, openEnv))
     return 0
   } catch (err) {
     // a flag parseArgs refuses (unknown, missing its value, ...) is a usage error too
@@ -787,6 +949,8 @@ export async function runTool(name: string, args: string[]): Promise<number> {
     }
     console.error(`error: ${(err as Error).message}`)
     return 1
+  } finally {
+    for (const run of opened) run.close()
   }
 }
 

@@ -91,6 +91,23 @@ export default [
     },
   },
   {
+    files: ["**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "MemberExpression[object.name=/^(test|it|describe)$/][property.name=/^(only|skip)$/]",
+          message: "Keep the suite runnable. Select a file or use -t at the command line.",
+        },
+        {
+          selector: "CallExpression[callee.name='expect'][arguments.0.type='Literal']",
+          message: "Assert the observed result of the code under test.",
+        },
+      ],
+    },
+  },
+  {
     ignores: ["dist/**", "**/coverage/**", "fixtures/**"],
   },
 ]

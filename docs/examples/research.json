@@ -12,7 +12,8 @@
       "type": "solver.bench",
       "label": "solver.py on 100 instances, timed against the reference",
       "guide": "onyx/endpoints/bench.md",
-      "driver": "python onyx/endpoints/bench.py"
+      "run": "python onyx/endpoints/bench.py",
+      "scorer": "python onyx/endpoints/score.py"
     }
   ],
   "workers": 2,

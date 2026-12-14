@@ -16,8 +16,15 @@ test("a config's endpoints and metrics, as the definitions the run adds to the o
       { key: "bench.poses", better: "higher", label: "Poses reached" },
     ],
     endpoints: [
-      { type: "bench.sim", label: "the sim, run by a site", guide: "g.md", site: true },
-      { type: "bench.sim", label: "again", guide: "g.md", driver: "x" },
+      {
+        type: "bench.sim",
+        label: "the sim, run by a site",
+        guide: "g.md",
+        site: true,
+        icon: "cpu",
+        scorer: "s",
+      },
+      { type: "bench.sim", label: "again", guide: "g.md", driver: "x", scorer: "s" },
     ],
   })
   const v = vocabularyOf(cfg)
@@ -28,6 +35,7 @@ test("a config's endpoints and metrics, as the definitions the run adds to the o
       parent: "research_endpoint",
       label: "Bench sim",
       description: "the sim, run by a site",
+      icon: "cpu",
     },
   ])
   expect(v.properties.map((p) => [p.key, p.label, p.unit, p.better])).toEqual([
@@ -44,7 +52,7 @@ const minimal = {
   remote: "r",
   editable: ["a.py"],
   metrics: [{ key: "bench.t", better: "lower" }],
-  endpoints: [{ type: "bench.sim", label: "l", guide: "g.md", driver: "x" }],
+  endpoints: [{ type: "bench.sim", label: "l", guide: "g.md", driver: "x", scorer: "s" }],
 }
 
 test("a run's agents are Claude Code sessions unless its config says, and its models are the CLI's", () => {
@@ -77,4 +85,23 @@ test("the base agent's session carries on only in the CLI it's a session of", ()
   expect(() =>
     baseSession({ base: { agent: "a", session: null } } as RunState, { agent: "claude" })
   ).toThrow("run setup first")
+})
+
+test("large campaigns round trip independent worker and endpoint targets without truncation", () => {
+  const cfg = {
+    name: "n",
+    goal: "g",
+    remote: "r",
+    editable: ["a.py"],
+    evaluate: "true",
+    metrics: [{ key: "t.score", better: "higher" }],
+    endpoints: [{ type: "t.sim", label: "sim", guide: "g.md", site: true, capacity: 256 }],
+  }
+  for (const workers of [64, 65, 100, 101, 128, 256, 10_001, Number.MAX_SAFE_INTEGER]) {
+    const loaded = researchConfig.parse(JSON.parse(JSON.stringify({ ...cfg, workers })))
+    expect(loaded.workers).toBe(workers)
+    expect(loaded.endpoints[0]!.capacity).toBe(256)
+  }
+  for (const workers of [0, -1, 0.1, Number.MAX_SAFE_INTEGER + 1])
+    expect(researchConfig.safeParse({ ...cfg, workers }).success).toBe(false)
 })

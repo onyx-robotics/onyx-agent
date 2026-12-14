@@ -302,6 +302,8 @@ export interface FacetDeltaMessage {
   /** `${txid}:${seq}`: unique per message (seq counts the transaction's messages) */
   id: string
   txid: string
+  /** A commit hint for signal-only consumers. Carries no rows or IDs. */
+  signal?: true
   rows?: FacetDeltaRow[]
   /** values that first appeared in this transaction and that these rows carry: [id, dim] */
   nv?: [number, number][]
@@ -318,5 +320,18 @@ export interface FacetDeltaMessage {
    * `job`: from the job fold, ids only: any of the others, and an order or a unit's availability;
    * `edges`: an edge from or to each was added, closed or removed (a graph reads their edges again)
    */
-  what?: "item" | "metrics" | "refs" | "job" | "edges"
+  what?: "item" | "metrics" | "refs" | "job" | "edges" | "unit"
+  /** `unit`: units whose state, capacity, word or slots given out changed */
+  units?: UnitDelta[]
+}
+
+/** A unit as it is now: what a page shows of it, and how many of its slots are given out. */
+export interface UnitDelta {
+  id: string
+  state: "ready" | "held" | "offline"
+  capacity: number
+  reason: string | null
+  busy: string | null
+  archived: boolean
+  used: number
 }

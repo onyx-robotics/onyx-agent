@@ -92,6 +92,9 @@ runner as given (at most 16 KB: what's large goes behind a pointer). --link reco
 times to try again after a failure that isn't its own (default none). A file has one job a line, as
 JSON, with these same fields ({"on": "...", "props": {...}}); it's sent in batches of ${BATCH}.
 
+Where --on is a gated kind of unit (onyx units gates), the job first runs on the gate's kind, and
+on its own only if that run succeeds: the answer says so, with the first run's id (gate, in JSON).
+
 --wait follows until it's ended: the exit code is 0 if it succeeded, ${EXIT.jobFailed} otherwise.`,
   async run(c) {
     const { values } = flags(c.argv, {
@@ -118,7 +121,19 @@ JSON, with these same fields ({"on": "...", "props": {...}}); it's sent in batch
       const r = await client.submitJobs(jobs)
       ids.push(...r.jobs.map((j) => j.id))
       if (c.out.human)
-        for (const j of r.jobs) c.out.line(`${j.duplicate ? "already queued" : "queued"} ${j.id}`)
+        r.jobs.forEach((j, i) => {
+          c.out.line(`${j.duplicate ? "already queued" : "queued"} ${j.id}`)
+          // its kind of unit is gated: say what runs first, and what happens if that fails
+          if (j.gate) {
+            const on = jobs[i]?.on ?? "its kind of unit"
+            c.out.line(
+              `  ${on} is gated: this job first runs on ${j.gate.on}${j.gate.description ? ` (${j.gate.description})` : ""}, as job ${j.gate.run}.`
+            )
+            c.out.line(
+              `  It runs on ${on} only if that run succeeds; if not, it ends failed without running.`
+            )
+          }
+        })
       else if (!values.wait) for (const j of r.jobs) c.out.ndjson(j)
     }
     if (values.file) {
@@ -227,16 +242,46 @@ ${EXIT.jobFailed} otherwise.`,
 }
 
 const unitsCommand: Command = {
-  summary: "what jobs run on: list units, take them out of service, put them back",
+  summary: "what jobs run on: list units, take them out of service, put them back, gate a kind",
   usage: `onyx units [ls]
 onyx units hold <unit>... [--reason <text>]
 onyx units resume <unit>...
+onyx units gates
+onyx units gate <type> --on <type> [--description <text>]
+onyx units gate <type> --off
 
-A held unit is offered no work until it's resumed. Admins only.`,
+A held unit is offered no work until it's resumed. Admins only.
+
+A gate is on a kind of unit: every job for <type> first runs on the --on kind (a robot's
+simulator), and goes no further if that run fails. What fails it is that kind's driver, or
+what's under it, stopping a job at the first limit of its system that's exceeded. Setting and
+lifting one (--off) is an admin's, at any time; jobs already in line keep the gate they were
+submitted behind.`,
   async run(c) {
-    const { values, positionals } = flags(c.argv, { reason: { type: "string" } })
+    const { values, positionals } = flags(c.argv, {
+      reason: { type: "string" },
+      on: { type: "string" },
+      off: { type: "boolean" },
+      description: { type: "string" },
+    })
     const [sub = "ls", ...rest] = positionals
     const client = c.client()
+    if (sub === "gates" || sub === "gate") {
+      const [type] = rest
+      if (sub === "gate" && (!type || rest.length > 1 || !values.on === !values.off))
+        throw new UsageError("onyx units gate <type> --on <type> | --off")
+      const r =
+        sub === "gate"
+          ? await client.setGate(type!, values.off ? null : values.on!, values.description)
+          : await client.listGates()
+      if (!c.out.human) return void c.out.json(r)
+      if (!r.gates.length) return void c.out.line("no gates")
+      c.out.table(
+        ["TYPE", "RUNS FIRST ON", "DESCRIPTION"],
+        r.gates.map((g) => [g.type, g.on, g.description])
+      )
+      return
+    }
     if (sub === "ls") {
       const r = await client.listUnits()
       if (!c.out.human) return void c.out.json(r)
