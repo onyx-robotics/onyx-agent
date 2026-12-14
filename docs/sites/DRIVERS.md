@@ -113,6 +113,7 @@ An instance is kept between jobs, so it can hold things: an open port, a connect
 name = "my_rig"                   # lowercase letters, digits and _
 version = "0.1.0"                 # yours to raise; a result says it, and the commit
 entry = "driver:MyRig"            # the class, module:Class
+python = "~/rig/.venv/bin/python" # optional: the Python it runs on, with its libraries
 
 [unit]
 type = "acme.rig"                 # what experiments name: an asset type in the org's registry,
@@ -130,6 +131,7 @@ max_speed = 1.5
 ```
 
 - **`hardware` and `hil` units are physical:** they're reset before and after every job, so their driver must have `reset()`.
+- **`python`** names a Python environment the driver runs on, so it can import the libraries already installed there (`pyserial`, a vendor SDK). An absolute path or one from `~`, on the machine the site runs on, Python 3.12 or later: a site runs a copy of the driver's folder, so a path relative to it wouldn't lead there. The environment needs only those libraries; the site loads onyx-site's own part into it. Left out, the driver runs on onyx-site's own Python.
 - **Hard-code no device, port or host** in `driver.py`: read them from `self.config`.
 - **Nothing secret goes in the repository:** no keys, and nothing an experiment mustn't see (a simulator's true parameters, held-out cases). Read those from a file on the site's machine, named in `[config]`.
 - **A site file with `[policy] unit_types`** has to list the driver's type itself.
@@ -220,7 +222,7 @@ out/                empty
 - **Units that can't run at the same time** (two rigs on one power supply): `describe()` gives them the same `exclusive_group`. The site then runs at most one of them at a time.
 - **A rig that must be homed:** `fidelity = "hardware"` and a `reset()`. It runs before and after every job.
 
-**Libraries your driver needs** (`pyserial`, a vendor SDK) go into onyx-site's Python: `uv tool install --force --with pyserial onyx-site`. What a job's process needs is its own: start it with its own interpreter or environment.
+**Libraries your driver needs** (`pyserial`, a vendor SDK): name the Python environment that has them as `python` in `driver.toml` (above). Without one, put them into onyx-site's Python: `uv tool install --force --with pyserial onyx-site`. What a job's process needs is its own: start it with its own interpreter or environment.
 
 ## Without a driver: a slot on this computer
 

@@ -59,6 +59,7 @@ Anything else that escapes `run()` is treated as an infrastructure fault.
 name = "arm_sim"                 # lowercase letters, digits and _
 version = "0.1.0"                # its author's label; a result says it, and the commit
 entry = "driver:ArmSim"          # the class, module:Class
+python = "~/arm/.venv/bin/python"  # optional: the Python it runs on, with its libraries
 
 [unit]
 type = "arm.sim"                 # what experiments name: an asset type in the org's registry.
@@ -74,7 +75,7 @@ time_limit_s = 600               # the longest a job may take here; the site sto
 max_duration_s = 60              # Any keys; they reach the driver as self.config
 ```
 
-A driver runs on onyx-site's Python. A library it imports is installed there (`uv tool install --force --with <library> onyx-site`); what a job's process needs is its own.
+A driver runs on onyx-site's own Python unless `[driver]` names one: `python = "~/project/.venv/bin/python"`, an environment on the site's machine with the libraries it imports (Python 3.12 or later). The path is absolute or starts with `~`, never relative: a site runs a copy of the driver's folder, not the folder. The environment needs only the driver's libraries; the site loads onyx-site's part into it. `driver health`, `try`, `install` and `update` say in one line when it's missing, too old, or can't run the driver. With no environment of the user's, a library goes into onyx-site's Python instead (`uv tool install --force --with <library> onyx-site`). What a job's process needs is its own.
 
 ## Sample jobs
 

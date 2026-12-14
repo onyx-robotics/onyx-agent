@@ -401,8 +401,22 @@ motor_rig/
 [DRIVERS.md](DRIVERS.md) has the whole contract: every call, a job's folders, what stopping
 means, the faults.
 
-**Libraries your driver needs** (for example `pyserial` for a serial port) go into onyx-site's
-Python, not your own. Install onyx-site again with them:
+**Libraries your driver needs** (for example `pyserial` for a serial port): if they're already in
+a Python environment of yours, name its Python in `driver.toml`, under `[driver]`, and the driver
+runs on it:
+
+```toml
+python = "~/motor_project/.venv/bin/python"
+```
+
+The path starts with `~` or `/`: an installed driver runs from a copy the site makes, not from
+your folder, so a path relative to the driver wouldn't lead to your environment. The environment
+stays where it is, outside the repository, and must be on the machine the site runs on with
+Python 3.12 or later. It needs only your libraries: the site brings onyx-site's own part.
+`driver health`, `try`, `install` and `update` say so in one line when that Python is missing,
+too old, or can't run the driver.
+
+Without an environment of your own, put the libraries into onyx-site's Python instead:
 
 ```bash
 uv tool install --force --with pyserial onyx-site
@@ -420,7 +434,8 @@ onyx site driver try long --stop-after 5  # stop a job partway, as a site does
 ```
 
 Edit and `try` until a job runs and a stopped one leaves the rig safe: after `--stop-after`,
-look at the rig itself. `No module named 'serial'` means a library is missing (step 7).
+look at the rig itself. `No module named 'serial'` means a library is missing from the Python
+the driver runs on (step 7).
 
 ## 9. Install it on the site
 
