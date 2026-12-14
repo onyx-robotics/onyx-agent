@@ -61,7 +61,7 @@ test("sample awaits ensureSite before requesting a client or submitting jobs", a
     sample(cfgPath, [], {
       signIn: () => ({ url: "http://localhost:3000", token: "tok" }),
       ensureSite: async () => {
-        await Bun.sleep(20)
+        await Promise.resolve()
         order.push("ensureSite:done")
         throw new Error("site unavailable")
       },

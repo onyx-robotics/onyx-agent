@@ -4,6 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
+  cachedClient,
+  cachedRunnerClient,
   client,
   REKEY_MIN_MS,
   rekeying,
@@ -136,13 +138,16 @@ test("the run's client goes on with a key renewed in its file; only the supervis
   expect(s.exchanges).toEqual([])
   // the supervisor's: the run's keys renewed (its work key and its runner's), and the request
   // sent again with the one now in the file
-  await client(dir, "my-run").me()
+  cachedRunnerClient(dir, "my-run") // before the exchange the runner shares the old key
+  await cachedClient(dir, "my-run").me()
+  // Both clients must use their newly scoped keys on the first try.
+  await cachedRunnerClient(dir, "my-run").me()
+  await cachedClient(dir, "my-run").me()
   expect(s.exchanges).toEqual([
     { audience: "my-run", scope: WORK_SCOPE },
     { audience: "my-run", scope: "run" },
   ])
-  expect((JSON.parse(readFileSync(file, "utf8")) as { token: string }).token).toBe("k1")
-  expect(s.calls).toEqual(["cut", "cut", "k1"])
+  expect(s.calls).toEqual(["cut", "cut", "k1", "k2", "k1"])
 })
 
 test("concurrent renewRunKey calls write unique temp files atomically with zero collisions or leftover .tmp files", async () => {

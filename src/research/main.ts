@@ -41,7 +41,11 @@ export async function research(args: string[]): Promise<number> {
       // run again, it resumes the run; --minutes gives it that much more time to propose
       const i = rest.indexOf("--minutes")
       const minutes = i > 0 ? Number(rest[i + 1]) : undefined
-      if (minutes !== undefined && !(minutes > 0)) break
+      if (
+        minutes !== undefined &&
+        (!(minutes > 0) || !Number.isFinite(new Date(Date.now() + minutes * 60000).getTime()))
+      )
+        break
       await runResearch(rest[0], { minutes })
       return 0
     }

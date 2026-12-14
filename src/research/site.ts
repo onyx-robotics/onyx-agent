@@ -45,7 +45,12 @@ const siteStateDir = () =>
 export const siteFolder = (dir: string) => (isAbsolute(dir) ? dir : join(siteStateDir(), dir))
 
 const slotsOf = (st: SiteStatus | null) =>
-  st?.running && st.sync === "ok" ? st.units.filter((u) => u.unit_type === COMPUTE).length : 0
+  st?.running && st.sync === "ok"
+    ? st.units.reduce((n, u) => {
+        const cap = u.capacity ?? 1
+        return n + (u.unit_type === COMPUTE && Number.isSafeInteger(cap) && cap > 0 ? cap : 0)
+      }, 0)
+    : 0
 
 const same = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "")
 

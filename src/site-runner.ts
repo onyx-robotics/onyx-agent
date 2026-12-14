@@ -71,7 +71,7 @@ export interface SiteStatus {
   /** the onyx-app it syncs with, and how that's going (running only) */
   server: string | null
   sync: string | null
-  units: { id: string; unit_type?: string; state?: string; reason?: string }[]
+  units: { id: string; unit_type?: string; capacity?: number; state?: string; reason?: string }[]
 }
 
 /** What `onyx-site status --json` printed, read; null when it printed no status. */

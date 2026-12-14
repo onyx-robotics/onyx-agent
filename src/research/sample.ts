@@ -29,7 +29,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, relative } from "node:path"
 import { parseArgs } from "node:util"
 
-import { OnyxClient } from "../sdk"
+import { OnyxClient, recordFiles } from "../sdk"
 import { loadConfig, type LoadedConfig } from "./config"
 import { ensureClone, resolveCommit } from "./git"
 import { timeLimits } from "./limits"
@@ -70,7 +70,12 @@ async function filesOf(onyx: OnyxClient, id: string): Promise<Listed> {
 }
 
 /** A job's files into dir: copied when its site's folder is on this disk, downloaded when not. */
-async function fetchInto(listed: Listed, dir: string): Promise<string[]> {
+async function fetchInto(
+  onyx: OnyxClient,
+  id: string,
+  listed: Listed,
+  dir: string
+): Promise<string[]> {
   mkdirSync(dir, { recursive: true })
   const here = listed.dir === null ? null : siteFolder(listed.dir)
   if (here !== null && existsSync(here))
@@ -82,7 +87,7 @@ async function fetchInto(listed: Listed, dir: string): Promise<string[]> {
       rmSync(dir, { recursive: true, force: true })
       mkdirSync(dir, { recursive: true })
     }
-  return downloadFiles(listed.files, dir, (path, why) =>
+  return downloadFiles(recordFiles(onyx, id, listed), dir, (path, why) =>
     console.error(`couldn't download ${path}: ${why}`)
   )
 }
@@ -175,7 +180,7 @@ export async function sample(
     const listed = await filesOf(onyx, id)
     const dir = sampleDir(cfg, ep)
     rmSync(dir, { recursive: true, force: true })
-    const got = await fetchInto(listed, dir)
+    const got = await fetchInto(onyx, id, listed, dir)
     // which job the sample is: what `score` scores, on the site that holds it
     const jobMetaPath = sampleJob(cfg, ep)
     mkdirSync(dirname(jobMetaPath), { recursive: true })
@@ -321,7 +326,7 @@ export async function score(cfgPath: string, argv: string[]): Promise<number> {
     )
     const listed = await filesOf(onyx, id)
     const out = mkdtempSync(join(tmpdir(), "onyx-score-"))
-    await fetchInto(listed, out)
+    await fetchInto(onyx, id, listed, out)
     const log = existsSync(join(out, SITE_LOG)) ? readFileSync(join(out, SITE_LOG), "utf8") : ""
     process.stdout.write(log)
     if (job.outcome !== "succeeded") {

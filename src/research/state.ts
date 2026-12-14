@@ -43,7 +43,18 @@ export interface TurnNote {
   text: string
 }
 
+/** Local admission decision. A timestamp here records a change, not a lease. */
+export interface WorkerAdmission {
+  campaign: string
+  requested: number
+  capacity: number
+  reason: string | null
+  since: number
+}
+
 export interface WorkerState {
+  waitingSince?: number
+  queuedSince?: number
   /** the worker's id: the var-op's worker_task, its first turn */
   task: string
   attempt: number

@@ -6,6 +6,7 @@ import {
   OnyxClient,
   OnyxNetworkError,
   parseRetryAfterMs,
+  recordFiles,
   RETRY_AFTER_MAX_MS,
   uuidv7,
 } from "./index"
@@ -471,4 +472,29 @@ test("submitJobs and cancelJobs chunk automatically at 1,000 items max", async (
     1000, 1000, 350,
   ])
   expect(cancelled.jobs).toHaveLength(total)
+})
+
+test("record downloads sign pages on demand, preserve siblings and handle an older listing", async () => {
+  const hash = "a".repeat(64)
+  const manifest = { path: "_onyx/manifest.json", stored: true, contentHash: hash }
+  const sibling = { path: "trace" }
+  const list = { site: null, dir: null, files: [manifest, sibling] }
+  const f = fakeFetch([
+    ok(list),
+    ok({ files: [{ path: "a" }], nextOffset: 500 }),
+    ok({ files: [{ path: "b" }, sibling], nextOffset: null }),
+    ok(list),
+    ok({ files: [], nextOffset: 0 }),
+  ])
+  const client = new OnyxClient({ baseUrl: "http://x", apiKey: "onyx_sk_k", fetch: f.impl })
+  const listed = await client.jobFiles("id")
+  const files = recordFiles(client, "id", listed)
+  expect((await files.next()).value).toEqual({ path: "a" })
+  expect(f.calls).toHaveLength(2)
+  const rest = []
+  for await (const entry of files) rest.push(entry.path)
+  expect(rest).toEqual(["b", "trace"])
+  expect(f.calls[2]!.url).toEndWith(`?manifest=${hash}&offset=500`)
+  expect((await recordFiles(client, "id", listed).next()).value).toEqual(manifest)
+  await expect(recordFiles(client, "id", listed).next()).rejects.toThrow("cursor")
 })

@@ -45,34 +45,8 @@ export const neighboursQuery = z.object({
 })
 export type NeighboursQueryInput = z.input<typeof neighboursQuery>
 
-/** A series' flow (docs/jobs.md): what's waiting, running and just finished among its items. */
-export const flowQuery = z.strictObject({
-  spec: viewSpec,
-  /** the series' lanes: any of them (none: every item of the view) */
-  lanes: z.array(z.string().min(1)).max(500),
-  /** the element and header keys the view shows (its display frontier) */
-  shown: z.array(z.string().min(1)).max(5000),
-  /** how much of the queue's head, how many running and how many of the newest finished to send */
-  head: z.number().int().min(1).max(1024).default(256),
-  running: z.number().int().min(1).max(1024).default(256),
-  done: z.number().int().min(1).max(200).default(100),
-})
-export type FlowQueryInput = z.input<typeof flowQuery>
-
 /**
- * A card's queue (docs/jobs.md, "The queue"; @onyx/core/view queue.ts): its flow, and what a flow
- * doesn't say (places in line, what finished in the last hour, the units serving it, estimates).
- */
-export const queueQuery = z.strictObject({
-  ...flowQuery.shape,
-  /** how many of what finished in the last hour to send in full, newest first */
-  finished: z.number().int().min(1).max(500).default(200),
-})
-export type QueueQueryInput = z.input<typeof queueQuery>
-
-/**
- * A card's queue over a window of the past (docs/jobs.md, "Runs and busy time"): its units' busy
- * time in bins, their state over it, and with `runs`, the runs on them (the card's marked).
+ * Units' busy time, state, and runs over a window of the past (`POST /views/queue/history`):
  * `from` and `to` are ms, on `bin`'s boundaries.
  */
 export const queueHistoryQuery = z
@@ -115,11 +89,35 @@ export const siteRunsQuery = z.strictObject({
 })
 export type SiteRunsQueryInput = z.input<typeof siteRunsQuery>
 
+/** Page whole campaigns. The two live job slices can each introduce up to 500
+ * campaigns that have never run. A null id denotes unassigned work. */
+export const sitesCampaignUnitsQuery = z.strictObject({
+  offset: z.number().int().min(0).max(2_147_483_647).default(0),
+  limit: z.number().int().min(1).max(50).default(20),
+  active: z.array(uuid.nullable()).max(1000).default([]),
+  person: uuid.nullable().optional(),
+  campaigns: z.array(uuid.nullable()).max(50).optional(),
+})
+export type SitesCampaignUnitsQueryInput = z.input<typeof sitesCampaignUnitsQuery>
+
+export const sitesUsageQuery = z.object({
+  hours: z.coerce
+    .number()
+    .pipe(z.union([z.literal(1), z.literal(24), z.literal(168), z.literal(720)]))
+    .optional(),
+  // Keep supporting the original day-based URLs.
+  days: z.coerce
+    .number()
+    .pipe(z.union([z.literal(1), z.literal(7), z.literal(30)]))
+    .default(1),
+})
+
 /**
  * Sites Semantic Zoom Level 0 (`GET /views/sites/fleet`): compact fleet snapshot + 1-min
  * `unit_busy_minute` utilization bins + queue aggregates + recent done.
  */
 export const sitesFleetQuery = z.object({
+  format: z.literal("sections").optional(),
   minutes: z.coerce.number().int().min(1).max(1440).default(60),
   since: z.string().max(128).optional(),
 })
@@ -153,16 +151,35 @@ export const graphSnapshotQuery = z.strictObject({
   to: z.number().int().min(0).optional(),
   x: z.string().min(1).max(200).optional(),
   y: z.string().min(1).max(200).optional(),
+  gridSize: z.union([z.literal(32), z.literal(64), z.literal(128)]).optional(),
   viewport: z
     .strictObject({
       xMin: z.number().finite(),
       xMax: z.number().finite(),
       yMin: z.number().finite(),
       yMax: z.number().finite(),
+      /** Optional display bins across the aligned grid for a one-screen pan margin. */
+      pan: z
+        .strictObject({ x: z.number().int().min(1).max(128), y: z.number().int().min(1).max(128) })
+        .optional(),
     })
     .refine((v) => v.xMax >= v.xMin && v.yMax >= v.yMin, "viewport min must be <= max")
     .optional(),
-  lodThreshold: z.number().int().min(0).max(50_000).default(2500),
+  logX: z.boolean().optional(),
+  logY: z.boolean().optional(),
+  inspect: z.boolean().optional(),
+  laneBins: z
+    .strictObject({
+      ids: z.array(uuid).min(1).max(128),
+      size: z.number().int().min(1).max(256),
+      lo: z.number().finite(),
+      hi: z.number().finite(),
+    })
+    .optional(),
+  lodThreshold: z.number().int().min(0).max(50_000).default(10_000),
+  detailOnly: z.boolean().optional(),
+  /** Omit rich summaries. Without a campaign, return compact options and select the first. */
+  campaignOnly: z.boolean().optional(),
 })
 export type GraphSnapshotQueryInput = z.input<typeof graphSnapshotQuery>
 
@@ -225,20 +242,6 @@ export type GraphCampaignQueryInput = z.input<typeof graphCampaignQuery>
 /** A campaign's lineage (items/graph-lineage.ts): what each of its runs built on. */
 export const graphLineageQuery = z.strictObject({ campaign: z.guid() })
 export type GraphLineageQueryInput = z.input<typeof graphLineageQuery>
-
-/** What a flow's new items are, past what a delta says. */
-export const flowItemsQuery = z.strictObject({ ids: z.array(z.guid()).min(1).max(200) })
-
-/**
- * A queue's items (`/views/queue/items`): those to be filled in (`ids`, as a flow's), and where
- * these and others wait (`places`: what's on show whose details it holds).
- */
-export const queueItemsQuery = z
-  .strictObject({
-    ids: z.array(z.guid()).max(200),
-    places: z.array(z.guid()).max(200).default([]),
-  })
-  .refine((q) => q.ids.length + q.places.length > 0, { message: "ids or places" })
 
 export const lineageQuery = z.object({
   direction: z.enum(["up", "down", "both"]).default("both"),

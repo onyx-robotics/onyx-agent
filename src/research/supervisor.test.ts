@@ -4,10 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { OnyxApiError, OnyxClient, type BatchJobStatus } from "../sdk"
+import { OnyxApiError, OnyxClient, uuidv7, type BatchJobStatus } from "../sdk"
 
 import { researchConfig, type LoadedConfig } from "./config"
 import { git } from "./git"
+import { boardText } from "./tools"
+import type { StageJob } from "./stages"
 import { RunDir, type RunState, type WorkerState } from "./state"
 import {
   backpressure,
@@ -141,8 +143,52 @@ function runWithExperimentsOut(cancel?: () => never, more: Record<string, unknow
     runnerSync: async () => ({ assign: [], cancel: [], stale: [], rejected: [], nextInMs: 1000 }),
     ...more,
   } as unknown as OnyxClient
-  return { sup: new Supervisor(cfg, run, { onyx }), cancelled }
+  return { sup: new Supervisor(cfg, run, { onyx }), run, cfg, onyx, cancelled }
 }
+
+test("the board distinguishes held capacity from spare slots and preserves results across measurements", () => {
+  const { sup } = runWithExperimentsOut()
+  const run = sup["run"],
+    cfg = sup["cfg"]
+  try {
+    cfg.workers = 128
+    sup["state"].deadline = Date.now() + 60000
+    sup["siteSlots"] = 1
+    sup["save"]()
+    run.write("board.json", { tracks: [], hypotheses: [] })
+    run.write("workers/w1/pending.json", ["a", "b"])
+    for (const [id, measurement, score, kind] of [
+      ["a1", "first", 1, "measure"],
+      ["b2", "second", 2, "measure"],
+      ["ab", "first", 91, "diagnose"],
+    ] as const)
+      run.upsertResult({
+        id,
+        task: "w1",
+        endpoint: "t.bench",
+        commit: id,
+        status: "ended",
+        outcome: "succeeded",
+        measurement,
+        metrics: { "t.score": score },
+        logTail: "not a metric",
+        kind,
+        endedAt: 1,
+      })
+    expect(sup["units"]()[0]!.free).toBe(0)
+    const blocked = boardText(run, cfg)
+    expect(blocked).toContain("t.bench 2 in flight for 1 at once")
+    expect(blocked).not.toContain("slots will sit idle")
+    expect(blocked).toContain("experiment a1")
+    expect(blocked).toContain("experiment b2")
+    expect(blocked).not.toContain("experiment ab")
+    run.write("workers/w1/pending.json", [])
+    expect(sup["units"]()[0]!.free).toBe(128)
+    expect(boardText(run, cfg)).toContain("128 slots will sit idle")
+  } finally {
+    run.close()
+  }
+})
 
 test("a run that ends cancels the experiments it still has out; the deadline alone doesn't", async () => {
   const { sup, cancelled } = runWithExperimentsOut()
@@ -287,7 +333,7 @@ test("files in the org's storage are downloaded, and one whose bytes aren't what
   }
 })
 
-test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v1/jobs/status call instead of 400+ calls", async () => {
+test("a sweep batches 100 experiments, their scores and a gate into one status request", async () => {
   const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-batch-poll-")), "run"))
   const cfg = {
     ...researchConfig.parse({
@@ -364,7 +410,14 @@ test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v
             unitId: null,
             startedAt: null,
             endedAt: null,
-            folded: true,
+            folded: false,
+            research: {
+              endpoint: "t.bench",
+              git_sha: "c0ffee1234",
+              kind: "measure",
+              gate_run: gateRunId,
+              gate_on: "t.sim",
+            },
             metrics: {},
             manifestLocator: null,
             refs: [],
@@ -382,6 +435,7 @@ test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v
             startedAt: null,
             endedAt: null,
             folded: true,
+            research: {},
             metrics: { "t.score": 42.5 },
             manifestLocator: null,
             refs: [],
@@ -399,6 +453,7 @@ test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v
             startedAt: null,
             endedAt: null,
             folded: true,
+            research: {},
             metrics: {},
             manifestLocator: null,
             refs: [],
@@ -457,10 +512,8 @@ test("batch siteLoop polls 100 pending experiments + scorings in ONE POST /api/v
       (c) => c.path.startsWith("/jobs/") && c.method === "GET" && !c.path.endsWith("/files")
     )
   ).toHaveLength(0)
-  // Only ONE getEntity (for the finished experiment's props); zero for scoringId or gateRunId!
-  expect(httpCalls.filter((c) => c.path.startsWith("/entities/"))).toEqual([
-    { method: "GET", path: `/entities/${pendingIds[0]}` },
-  ])
+  expect(httpCalls).toEqual([{ method: "POST", path: "/jobs/status" }])
+  expect(run.getResult(pendingIds[0]!)?.commit).toBe("c0ffee1234")
   const saved = run.getResult(pendingIds[0]!)
   expect(saved).toMatchObject({
     id: pendingIds[0],
@@ -492,50 +545,6 @@ test("batch siteLoop gracefully falls back to per-job polling when an older serv
   await sup.pollSiteOnce()
   expect(batchCalls).toBe(1)
   expect(getJobCalls).toBe(2)
-})
-
-test("Supervisor caches OnyxClient across accesses and invalidates on key renewal", () => {
-  const run = new RunDir(join(mkdtempSync(join(tmpdir(), "onyx-client-cache-")), "run"))
-  try {
-    run.write("run-key.json", {
-      url: "https://app.example",
-      token: "k-initial",
-      expiresAt: Date.now() + 60_000,
-      agentId: "a",
-    })
-    run.write("state.json", {
-      campaign: "c",
-      supervisor: "s",
-      base: { agent: "b", session: "x" },
-      varop: { agent: "v", session: null, lastWake: 0, wakes: 0 },
-      startedAt: 1,
-      deadline: 9999,
-      workers: {},
-      results: {},
-      unseen: [],
-    } satisfies RunState)
-    const cfg = {
-      ...researchConfig.parse({
-        name: "cache-test",
-        goal: "g",
-        remote: "/nowhere",
-        editable: ["src"],
-        metrics: [{ key: "t.score", better: "higher" }],
-        endpoints: [{ type: "t.bench", label: "l", guide: "g.md", driver: "true" }],
-      }),
-      root: run.dir,
-      path: join(run.dir, "research.json"),
-    } satisfies LoadedConfig
-    const sup = new Supervisor(cfg, run)
-    const first = sup["onyx"]
-    const second = sup["onyx"]
-    expect(first).toBe(second)
-    sup["invalidateClients"]()
-    const third = sup["onyx"]
-    expect(third).not.toBe(first)
-  } finally {
-    run.close()
-  }
 })
 
 test("hierarchical planner guards portfolio wakes with planningTracks.size===0, keeps v.idle=false while per-track planning is active, and restores trackSeen/trackNotes on non-ok wakes", async () => {
@@ -826,7 +835,6 @@ test("startWorker fails cleanly with explicit error/event when stacked base_comm
 
     const taskId = "01a20000-0000-7000-8000-00000000ba5e"
     sup["hold"](taskId, { attempt: 1, unit: "worker-1" })
-    sup["slots"].set("worker-1", taskId)
 
     await expect(
       sup["startWorker"]({
@@ -845,7 +853,7 @@ test("startWorker fails cleanly with explicit error/event when stacked base_comm
 
     expect(agentCalled).toBe(false)
     expect(sup["state"].workers[taskId]).toBeUndefined()
-    expect(sup["slots"].has("worker-1")).toBe(false)
+    expect(sup["running"].get("worker-1")).toBe(0)
     const events = run.recentEvents(10, "worker_failed")
     expect(events).toHaveLength(1)
     expect(events[0]!.task).toBe(taskId)
@@ -933,5 +941,76 @@ test("wakeVarop preserves unseen, turnNotes, and inbox messages on non-abort fai
     expect(run.state().unseen).toEqual(["task-1"])
   } finally {
     run.close()
+  }
+})
+
+test("only acknowledged ends leave the journal, including after restart", async () => {
+  const { sup } = runWithExperimentsOut()
+  for (const id of ["a", "b", "c"]) {
+    sup["hold"](id, { attempt: 1, unit: "workers" })
+    sup["end"](id, "succeeded")
+  }
+  const sent = sup["outbox"].splice(0, 2)
+  sup["acknowledge"](sent, [{ index: 1, reason: "try again" }])
+  expect(sup["heldList"]().map((h) => h.id)).toEqual(["b", "c"])
+  const resumed = new Supervisor(sup["cfg"], sup["run"])
+  await resumed["resume"]()
+  expect(resumed["outbox"].map((r) => r.id)).toEqual(["b", "c"])
+  sup["run"].close()
+})
+
+test("a worker resumes once with both experiments even if the turn acknowledgement is lost", async () => {
+  const sent: StageJob[] = []
+  const { sup, run, cfg, onyx } = runWithExperimentsOut(undefined, {
+    newId: uuidv7,
+    related: async () => ({ results: [] }),
+    submitJobs: async (jobs: StageJob[]) => {
+      sent.push(...jobs)
+      if (sent.length === 1) throw new Error("reply lost after commit")
+      return { jobs: jobs.map(({ id }) => ({ id, duplicate: true })) }
+    },
+  })
+  const score = (id: string, value: number) =>
+    run.upsertResult({
+      id,
+      task: "w1",
+      endpoint: "t.bench",
+      commit: "abc",
+      status: "ended",
+      outcome: "succeeded",
+      metrics: { "t.score": value },
+      logTail: "",
+      endedAt: 1,
+    })
+  try {
+    await sup.queueReadyTurns()
+    expect(sent).toEqual([])
+    run.upsertWorker({ ...run.getWorker("w1")!, title: "fixture" })
+    score("exp-ended", 11)
+    score("exp-out", 23)
+    await new Supervisor(cfg, run, { onyx }).queueReadyTurns()
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ type: "worker_task", props: { continues: "w1" } })
+  } finally {
+    run.close()
+  }
+
+  const reopened = new RunDir(run.dir)
+  try {
+    const resumed = new Supervisor(cfg, reopened, { onyx })
+    await resumed.queueReadyTurns()
+    await resumed.queueReadyTurns() // After acknowledgement another sweep must do nothing.
+    expect(sent.map((j) => j.id)).toEqual([sent[0]!.id, sent[0]!.id])
+    const worker = reopened.getWorker("w1")!
+    expect(worker).toMatchObject({
+      experiments: ["exp-ended", "exp-out"],
+      turnJob: sent[0]!.id,
+      submitted: true,
+    })
+    expect(worker.nextPrompt).toContain("t.score=11")
+    expect(worker.nextPrompt).toContain("t.score=23")
+    expect(reopened.read<string[]>("workers/w1/pending.json")).toEqual([])
+  } finally {
+    reopened.close()
   }
 })
