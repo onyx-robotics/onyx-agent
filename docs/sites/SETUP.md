@@ -47,7 +47,8 @@ changed. `onyx site down` stops the service. Then go to step 6.
 machine set up for research does the same, and `onyx research run` brings it up if it's stopped).
 That is a personal site, made with your sign-in, no admin needed. What it offers is the computer
 itself, running two experiments at a time (`slots` under `[site]`), each the way the experiment's
-own commit says, and it takes only your own runs' experiments. Underneath it is the local program
+own commit says, and it takes only your own jobs: what you send yourself (`onyx run`, signed in as
+you) and your research runs' experiments, never anyone else's. Underneath it is the local program
 driver ([DRIVERS.md](DRIVERS.md), "The example"), not something of its own. It has no file server: its results are read on
 the machine, and the app shows where they are.
 
@@ -196,7 +197,7 @@ onyx site repo add https://github.com/you/project.git
 - **`onyx site repo list`** shows every repository the site runs jobs from, and who added each.
   **`onyx site repo remove <name or URL>`** takes one off: its jobs are refused from then on.
 - **A job from any other repository is refused,** and the refusal names the command to add it.
-- **A personal site** (your own machine, your own runs) accepts any repository instead:
+- **A personal site** (your own machine, your own jobs and runs) accepts any repository instead:
   `any_repository = true` under `[policy]`, which `onyx site up` sets for it.
 
 ### Giving the site read access to a private repository
