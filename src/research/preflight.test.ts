@@ -131,4 +131,54 @@ describe("research preflight", () => {
       "* main\n"
     )
   })
+
+  test("the push check goes by the user's git config for that remote, and the remote's hash format", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onyx-preflight-config-"))
+    const write = (name: string, text: string) => {
+      writeFileSync(join(dir, name), text, { mode: 0o755 })
+      return join(dir, name)
+    }
+    // one key for this organization's remotes, and another, read-only, for the rest
+    const run = `for last; do :; done\neval "$last"\n`
+    const readOnly = write(
+      "ssh-other",
+      `#!/bin/sh\ncase "$*" in *receive-pack*) echo "read only" >&2; exit 1;; esac\n${run}`
+    )
+    const own = write("ssh-own", `#!/bin/sh\n${run}`)
+    const include = write("own.gitconfig", `[core]\n\tsshCommand = ${own}\n`)
+    const config = write(
+      "gitconfig",
+      `[core]\n\tsshCommand = ${readOnly}\n[ssh]\n\tvariant = simple\n[includeIf "hasconfig:remote.*.url:git@own.invalid:*/**"]\n\tpath = ${include}\n`
+    )
+    const real: Exec = (cmd, args, env) => {
+      if (cmd !== "git") return { status: 0, stdout: '{"loggedIn": true}' }
+      const p = spawnSync(cmd, args, {
+        encoding: "utf8",
+        cwd: dir,
+        env: { ...process.env, ...env, GIT_CONFIG_GLOBAL: config },
+      })
+      return { status: p.status, stdout: p.stdout + p.stderr }
+    }
+    for (const format of ["sha1", "sha256"]) {
+      const repo = join(dir, `${format}.git`)
+      const g = (...a: string[]) => spawnSync("git", ["-C", dir, ...a], { encoding: "utf8" })
+      g("init", "-q", "-b", "main", `--object-format=${format}`, format)
+      const id = ["-c", "user.name=t", "-c", "user.email=t@t"]
+      g("-C", format, ...id, "commit", "-q", "--allow-empty", "-m", "x")
+      g("clone", "-q", "--bare", format, repo)
+      expect(problems({ ...cfg, remote: `git@own.invalid:${repo}` }, real, {})).toEqual([])
+      expect(problems({ ...cfg, remote: `git@other.invalid:${repo}` }, real, {})).toEqual([
+        expect.stringContaining("read only"),
+      ])
+    }
+  })
+
+  test("a token in the remote's URL isn't shown", () => {
+    const remote = "https://me:s3cret@example.com/you/project.git"
+    for (const status of [2, 128]) {
+      const p = problems({ ...cfg, remote }, machine({ ...SIGNED_IN, "git ls-remote": { status } }))
+      expect(p[0]).toContain("https://example.com/you/project.git")
+      expect(p.join()).not.toContain("s3cret")
+    }
+  })
 })

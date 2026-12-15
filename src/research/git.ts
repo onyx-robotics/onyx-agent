@@ -161,7 +161,8 @@ export function ensureClone(remote: string, dir: string, base: string) {
       stdout: "pipe",
       stderr: "pipe",
     })
-    if (p.exitCode !== 0) throw new Error(`git clone ${remote}: ${p.stderr.toString()}`)
+    if (p.exitCode !== 0)
+      throw new Error(`git clone ${shownRemote(remote)}: ${p.stderr.toString()}`)
   } else if (git(dir, "config", "--default", "", "--get", "remote.origin.url") !== remote)
     git(dir, "remote", "set-url", "origin", remote) // followRemoteAsync
   fetchNarrowSync(dir, base)
@@ -187,7 +188,7 @@ export async function ensureCloneAsync(
         stderr: "pipe",
       })
       const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited])
-      if (exitCode !== 0) throw new Error(`git clone ${remote}: ${stderr}`)
+      if (exitCode !== 0) throw new Error(`git clone ${shownRemote(remote)}: ${stderr}`)
     } else await followRemoteAsync(dir, remote)
     await fetchNarrowAsync(dir, base, baseCommitHint)
     const commit = await resolveCommitAsync(dir, base)
@@ -564,70 +565,90 @@ async function commitLocal(worktree: string, message: string): Promise<string> {
   return gitAsync(worktree, "rev-parse", "HEAD")
 }
 
-/** How long one push may take, and the waits before it's tried again. */
-const PUSH_TIMEOUT_MS = 5 * 60_000
+/**
+ * How long a push may take, tries and waits together, and the waits between tries. Under the two
+ * minutes a coding agent's shell gives a command by default, so a worker reads why it failed.
+ */
+const PUSH_LIMIT_MS = 90_000
 const PUSH_WAITS_MS = [2_000, 8_000]
+
+/** Git fails with why instead of asking for a login: no one is there to answer a run's git. */
+export const NO_PROMPT = { GIT_TERMINAL_PROMPT: "0" }
+
+/** A remote as messages show it: without the user and token an https URL can have. */
+export function shownRemote(remote: string): string {
+  return remote.replace(/^(https?:\/\/)[^/]*@/i, "$1")
+}
+
+export interface PushOptions {
+  limitMs?: number
+  waitsMs?: number[]
+}
 
 /**
  * Push `commit` to `branch` on `remote`. Every experiment needs its push, so one that fails is
  * tried again: a network that drops for a moment, or the remote's rate limit, isn't the
- * experiment's failure. One that hangs is stopped, and isn't: it has had its time.
+ * experiment's failure. One that hangs is stopped when the limit is up.
  */
 export async function pushAsync(
   worktree: string,
   remote: string,
   commit: string,
   branch: string,
-  opts: { timeoutMs?: number; waitsMs?: number[] } = {}
+  opts: PushOptions = {}
 ): Promise<void> {
-  const { timeoutMs = PUSH_TIMEOUT_MS, waitsMs = PUSH_WAITS_MS } = opts
+  const { limitMs = PUSH_LIMIT_MS, waitsMs = PUSH_WAITS_MS } = opts
+  const until = Date.now() + limitMs
   for (let attempt = 0; ; attempt++) {
     try {
       await followRemoteAsync(worktree, remote)
-      return await pushOnce(worktree, `${commit}:refs/heads/${branch}`, timeoutMs)
+      return await pushOnce(worktree, `${commit}:refs/heads/${branch}`, until - Date.now())
     } catch (e) {
       const wait = waitsMs[attempt]
-      if (wait === undefined || e instanceof PushTimeout)
+      if (wait === undefined || Date.now() + wait >= until) {
+        const why = (e as Error).message.replaceAll(remote, shownRemote(remote))
         throw new Error(
-          `couldn't push ${branch} to ${remote}: ${(e as Error).message}. The commit ${commit.slice(0, 10)} is kept on that branch in this machine's clone`
+          `couldn't push ${branch} to ${shownRemote(remote)}: ${why}. The commit ${commit.slice(0, 10)} is kept on that branch in this machine's clone`
         )
+      }
       await Bun.sleep(wait)
     }
   }
 }
 
-class PushTimeout extends Error {}
-
 async function pushOnce(worktree: string, refspec: string, timeoutMs: number): Promise<void> {
   const proc = Bun.spawn(["git", "push", "--quiet", "--force", "origin", refspec], {
     cwd: worktree,
+    env: { ...process.env, ...NO_PROMPT },
     stdout: "ignore",
     stderr: "pipe",
   })
   const reader = proc.stderr.getReader()
-  const said = (async () => {
+  let said = ""
+  const read = (async () => {
     const decoder = new TextDecoder()
-    let text = ""
     for (;;) {
       const { done, value } = await reader.read()
-      if (done) return text.trim()
-      text += decoder.decode(value, { stream: true })
+      if (done) return
+      said += decoder.decode(value, { stream: true })
     }
-  })()
+  })().catch(() => undefined)
   let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<"late">((r) => {
-    timer = setTimeout(() => r("late"), timeoutMs)
+  const late = new Promise<null>((r) => {
+    timer = setTimeout(() => r(null), timeoutMs)
   })
-  const ended = await Promise.race([Promise.all([said, proc.exited]), late])
+  // git's own exit says how it went: what it started (ssh, a hook's background process) can
+  // outlive it with the pipe open, so the rest of what it said is waited for only briefly
+  const exitCode = await Promise.race([proc.exited, late])
   clearTimeout(timer)
-  if (ended === "late") {
-    proc.kill()
-    // what git started (ssh) can outlive it with the pipe open: don't wait for that
-    await reader.cancel().catch(() => undefined)
-    throw new PushTimeout(`no answer in ${Math.round(timeoutMs / 1000)} s`)
-  }
-  const [stderr, exitCode] = ended
-  if (exitCode !== 0) throw new Error(stderr || `git push exited ${exitCode}`)
+  if (exitCode === null) proc.kill()
+  else if (exitCode !== 0) await Promise.race([read, Bun.sleep(1_000)])
+  await reader.cancel().catch(() => undefined)
+  if (exitCode === 0) return
+  const words = said.trim()
+  if (exitCode === null)
+    throw new Error(`no answer in ${Math.round(timeoutMs / 1000)} s${words ? ` (${words})` : ""}`)
+  throw new Error(words || `git push exited ${exitCode}`)
 }
 
 /** Commit everything in the worktree (if anything changed) and push its branch; the commit. */
@@ -635,10 +656,11 @@ export async function commitAndPushAsync(
   worktree: string,
   remote: string,
   branch: string,
-  message: string
+  message: string,
+  opts?: PushOptions
 ): Promise<string> {
   const commit = await commitLocal(worktree, message)
-  await pushAsync(worktree, remote, commit, branch)
+  await pushAsync(worktree, remote, commit, branch, opts)
   return commit
 }
 

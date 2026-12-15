@@ -351,12 +351,64 @@ test("a push that fails is tried again, one that hangs is stopped, and only push
   git(clone, "config", "core.sshCommand", ssh)
   const t0 = Date.now()
   const hung = await pushAsync(clone, "git@example.invalid:you/project.git", c2, "research/run/x", {
-    timeoutMs: 500,
+    limitMs: 500,
     waitsMs: [1, 1],
   }).catch((e: Error) => e.message)
   expect(hung).toContain("no answer")
   expect(Date.now() - t0).toBeLessThan(5_000)
   expect(tried()).toBe(6)
+})
+
+test("a push goes by git's own exit, never asks for a login, and keeps a URL's token to itself", async () => {
+  const root = mkdtempSync(join(tmpdir(), "onyx-push-say-"))
+  const src = join(root, "src")
+  const remote = join(root, "remote.git")
+  mkdirSync(src)
+  git(src, "init", "--quiet", "-b", "main")
+  git(
+    src,
+    ...["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]
+  )
+  git(root, "clone", "--quiet", "--bare", src, remote)
+  git(src, "remote", "add", "origin", remote)
+  const head = git(src, "rev-parse", "HEAD")
+
+  // ssh leaves a process behind that keeps git's error output open
+  const ssh = join(root, "ssh")
+  writeFileSync(ssh, `#!/bin/sh\nsleep 20 >&2 &\nfor last; do :; done\neval "$last"\n`, {
+    mode: 0o755,
+  })
+  git(src, "config", "core.sshCommand", ssh)
+  git(src, "config", "ssh.variant", "simple")
+  const t0 = Date.now()
+  await pushAsync(src, `git@example.invalid:${remote}`, head, "research/run/a", { waitsMs: [] })
+  expect(Date.now() - t0).toBeLessThan(5_000)
+  expect(git(remote, "rev-parse", "research/run/a")).toBe(head)
+
+  // a remote that wants a login
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      new Response("", { status: 401, headers: { "www-authenticate": 'Basic realm="git"' } }),
+  })
+  const askpass = [process.env.GIT_ASKPASS, process.env.SSH_ASKPASS]
+  delete process.env.GIT_ASKPASS
+  delete process.env.SSH_ASKPASS
+  git(src, "config", "credential.helper", "")
+  const say = (url: string) =>
+    pushAsync(src, url, head, "research/run/b", { waitsMs: [] }).catch((e: Error) => e.message)
+  try {
+    expect(await say(`http://127.0.0.1:${server.port}/p.git`)).toContain(
+      "terminal prompts disabled"
+    )
+    const said = await say(`http://me:s3cret@127.0.0.1:${server.port}/p.git`)
+    expect(said).toContain(`to http://127.0.0.1:${server.port}/p.git`)
+    expect(said).not.toContain("s3cret")
+  } finally {
+    server.stop(true)
+    if (askpass[0] !== undefined) process.env.GIT_ASKPASS = askpass[0]
+    if (askpass[1] !== undefined) process.env.SSH_ASKPASS = askpass[1]
+  }
 })
 
 test("the clone follows the config's remote when it changes", async () => {

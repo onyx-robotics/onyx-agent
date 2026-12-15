@@ -68,7 +68,7 @@ For each, write in `onyx/endpoints/`:
 
 Write `onyx/research.json` (fields: the package README, "Run research"). Then:
 
-- `remote`: the URL every endpoint fetches from, exactly; workers push there.
+- `remote`: the URL every endpoint fetches from, exactly; workers push there. Stop a run before changing it: the run takes up the new one when it's started again.
 - `capacity`: what the endpoint really runs at once (1 for a single rig). `timeoutS`: the time limit per experiment the run starts with, a hard cutoff sent with each experiment to the driver (`time_limit_s` in its params); the user can change it during a run (`onyx research limit`).
 - `workers`: about the endpoints' total capacity, since a waiting worker frees its slot; fewer if experiments are slow.
 - Set `agent` to `codex` if the run's agents are to be Codex CLI sessions (leave it out for Claude Code). Leave `models` to their defaults unless the user asks.

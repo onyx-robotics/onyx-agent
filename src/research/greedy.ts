@@ -34,6 +34,9 @@ const BACKOFF_MAX_MS = 30_000
 
 type Job = { attempt: number; state: string; outcome: string | null }
 
+/** A push here isn't a command in an agent's shell, so it can take longer than a worker's. */
+const PUSH_LIMIT_MS = 5 * 60_000
+
 /**
  * A measurement's job, looked up until it has ended: the job, or why it's given up. It has the
  * endpoint's time limit plus a wait in the queue (QUEUE_ALLOWANCE_S): one still queued or running
@@ -215,7 +218,9 @@ The best so far: ${metric.key}=${best.value}.`
       })
       session = r.session ?? session
       n++
-      const commit = await commitAndPushAsync(worktree, cfg.remote, branch, `greedy change ${n}`)
+      const commit = await commitAndPushAsync(worktree, cfg.remote, branch, `greedy change ${n}`, {
+        limitMs: PUSH_LIMIT_MS,
+      })
       const m = await measure(commit, branch)
       const value = m.metrics[metric.key]
       const keep =
@@ -234,7 +239,7 @@ The best so far: ${metric.key}=${best.value}.`
     }
     log(`done: ${n} changes, best ${metric.key}=${best.value} at ${best.commit}`)
     // the best commit stays reachable on the remote for scoring
-    await pushAsync(worktree, cfg.remote, best.commit, `${branch}-best`)
+    await pushAsync(worktree, cfg.remote, best.commit, `${branch}-best`, { limitMs: PUSH_LIMIT_MS })
   } finally {
     run.close()
   }
