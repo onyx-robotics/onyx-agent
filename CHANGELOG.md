@@ -1,5 +1,14 @@
 # @onyx-robotics/agent
 
+## 0.4.3
+
+### Patch Changes
+
+- `onyx research` no longer uploads your code. In 0.4.1, with the org's storage on, each experiment's changes were uploaded to it as a diff. A run now always pushes its branches (`research/<run>/<worker>`) to the project's git remote, as it did before 0.4.1, and your site fetches the commits from there, so the machine that runs research needs push access to the remote. `setup`, `run` and `greedy` check that they can push before they start. A push that fails is tried again, a commit that still can't be pushed is kept on its local branch, and changing the config's `remote` now changes where branches are pushed. What experiments leave (their artifacts) is stored as before. Updating doesn't delete diffs that 0.4.1 already uploaded.
+- `onyx research board <config>` shows a run's tracks, hypotheses, results and best commits to you, during the run or after it. `--help` works on every `onyx research` command, where `run`, `setup`, `sample` and others took it for a config's path. `onyx site <command> --help` works before the site runner is installed, and `onyx site up --help` no longer starts installing it. A command meant for a run's agents no longer makes a run's folder when `ONYX_RESEARCH_RUN` names one that isn't there.
+
+  The `onyx-research-setup` skill now comes with `config.md`: every field of `onyx/research.json` with its default, and where an endpoint's `run` command runs (this machine's site, its slots, its `PATH` and its time limit). It also says how to take a run's best commit.
+
 ## 0.4.2
 
 ### Patch Changes
