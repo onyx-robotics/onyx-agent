@@ -131,6 +131,11 @@ export interface SiteRecord {
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/, "expected 64 lowercase hex characters")
 const nonnegInt = z.number().int().min(0)
 
+/**
+ * What a blob is. `patch` is a diff of a project's code, which onyx 0.4.1's research runs uploaded:
+ * code isn't stored here (it stays in the project's git remote), so it's read as a kind only to be
+ * answered as by an org with no storage, on which that version pushes its branch instead.
+ */
 export const CAS_BLOB_KINDS = ["artifact", "patch", "manifest"] as const
 export type CasBlobKind = (typeof CAS_BLOB_KINDS)[number]
 export const CAS_BLOBS_MAX = 500

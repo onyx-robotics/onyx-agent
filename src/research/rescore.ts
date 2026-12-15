@@ -38,8 +38,8 @@ export function rescoreJob(
   if (!ep) return `${String(x.props.endpoint)} isn't in the config now`
   if (!scored(ep)) return `${ep.type} has no scorer`
   if (judgedBy.includes(to.measurement)) return "already judged by this measurement"
-  // what the experiment says of itself, but for what was its run's alone — including any CAS `code`
-  // patch so rescoring never silently runs old CAS code instead of the new scorer commit
+  // what the experiment says of itself, but for what was its run's alone: `code` and `patch_sha256`
+  // too, which experiments of onyx 0.4.1 have and a scoring by a commit must not
   const {
     git: _,
     code: _code,

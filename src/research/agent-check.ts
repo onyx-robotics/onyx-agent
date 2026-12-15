@@ -8,7 +8,11 @@ import { spawnSync } from "node:child_process"
 import { DEFAULT_AGENT } from "./agents"
 
 /** A command's exit status and output (stdout and stderr); status null when it couldn't run. */
-export type Exec = (cmd: string, args: string[]) => { status: number | null; stdout: string }
+export type Exec = (
+  cmd: string,
+  args: string[],
+  env?: Record<string, string>
+) => { status: number | null; stdout: string }
 
 /** How to check a coding agent's CLI. */
 export interface AgentCheck {
@@ -53,12 +57,13 @@ export const AGENTS: Record<string, AgentCheck> = {
   },
 }
 
-export const exec: Exec = (cmd, args) => {
+export const exec: Exec = (cmd, args, env) => {
   try {
     // stdin is the user's, so a remote that asks for a passphrase can still ask
     const p = spawnSync(cmd, args, {
       encoding: "utf8",
       timeout: 60_000,
+      ...(env ? { env: { ...process.env, ...env } } : {}),
       stdio: ["inherit", "pipe", "pipe"],
     })
     return { status: p.error ? null : p.status, stdout: `${p.stdout ?? ""}${p.stderr ?? ""}` }

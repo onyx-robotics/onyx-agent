@@ -17,7 +17,6 @@
  *   has that endpoint (`gateScoring`): what it measured there comes back with the experiment.
  */
 import type { ResearchConfig } from "./config"
-import type { CodePatchRef } from "./git"
 import { COMPUTE } from "./site"
 
 type Endpoint = ResearchConfig["endpoints"][number]
@@ -49,17 +48,8 @@ export interface ExperimentSpec {
   /** the commit under test, and a branch it's on (for remotes that refuse fetching by sha) */
   commit: string
   branch: string
-  /**
-   * optional content-addressed code patch (ARCHITECTURE.md §3.3): when present, the run job
-   * carries `props.code` instead of pushing a permanent branch to the git remote
-   */
-  code?: CodePatchRef
   /** the commit a scorer is taken from: never one that could carry the experiment's own change */
   scorer: string
-  /** optional CAS code patch for the scorer (used when stacked on a local measurement commit) */
-  scorerCode?: CodePatchRef
-  /** remote branch ref from which `scorer` is reachable (defaults to `code.ref ?? branch`) */
-  scorerRef?: string
   /** the time limit of an experiment on each endpoint, in seconds, by type */
   timeLimits: Record<string, number>
   name: string
@@ -115,8 +105,7 @@ export function experimentJobs(x: ExperimentSpec): StageJob[] {
       ...propsOn(x, ep),
       stage: "run",
       ...(ep.records ? recordsProps(x.records ?? []) : {}),
-      // CAS code patch when storage is enabled, otherwise git branch/commit fetch
-      ...(x.code ? { code: x.code } : { git: { url: x.remote, commit: x.commit, ref: x.branch } }),
+      git: { url: x.remote, commit: x.commit, ref: x.branch },
     },
   }
   return scored(ep) ? [experiment, scoringJob(x, ep, x.id, x.name)] : [experiment]
@@ -166,19 +155,7 @@ function scoringJob(
       scores: run,
       record: { job: run },
       scorer: x.scorer,
-      // a scorer is taken from a remote-reachable commit or CAS patch, never an unpushed local
-      // commit (except a measurement hypothesis whose own patch edited the scorer)
-      ...(x.code && x.scorer === x.commit
-        ? { code: x.code }
-        : x.scorerCode
-          ? { code: x.scorerCode }
-          : {
-              git: {
-                url: x.remote,
-                commit: x.scorer,
-                ref: x.scorerRef ?? x.code?.ref ?? x.branch,
-              },
-            }),
+      git: { url: x.remote, commit: x.scorer, ref: x.branch },
     },
   }
 }

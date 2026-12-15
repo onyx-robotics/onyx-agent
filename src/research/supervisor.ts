@@ -36,7 +36,7 @@ import {
   type ResearchConfig,
   vocabularyOf,
 } from "./config"
-import { ensureCloneAsync, resolveCommitAsync, resolveRemoteBaseAsync, WorktreePool } from "./git"
+import { ensureCloneAsync, resolveCommitAsync, WorktreePool } from "./git"
 import { limitsText, setTimeLimit, timeLimits } from "./limits"
 import {
   agentItem,
@@ -90,14 +90,6 @@ export const slug = (s: string) =>
     .replace(/^-|-$/g, "")
 const short = (id: string) => id.slice(-8)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
-function extractSpaceId(entity: unknown): string | undefined {
-  if (!entity || typeof entity !== "object") return undefined
-  const e = entity as { spaceId?: unknown; space?: { id?: unknown } }
-  if (typeof e.spaceId === "string" && e.spaceId) return e.spaceId
-  if (typeof e.space?.id === "string" && e.space.id) return e.space.id
-  return undefined
-}
 
 /**
  * After the deadline, what's running gets this long to finish. Turns have no time limit of their
@@ -275,7 +267,6 @@ export async function setup(cfgPath: string) {
       summary: cfg.goal.slice(0, 4000),
       status: "active",
     })
-    const campaignSpaceId = extractSpaceId(await onyx.getEntity(campaign).catch(() => null))
     const base = await upsert(
       onyx,
       `agent:${slug(cfg.name)}:base`,
@@ -287,12 +278,10 @@ export async function setup(cfgPath: string) {
       agentItem(cfg.name, "variational operator", "var_op", cfg, "varop")
     )
     const prior = run.read<RunState>("state.json")
-    const spaceId = campaignSpaceId ?? prior?.spaceId
     const state: RunState = prior
-      ? { ...prior, ...(spaceId ? { spaceId } : {}) }
+      ? prior
       : {
           campaign,
-          ...(spaceId ? { spaceId } : {}),
           supervisor: me.actor?.id ?? "",
           base: { agent: base, session: null },
           varop: { agent: varop, session: null, lastWake: 0, wakes: 0 },
@@ -418,7 +407,6 @@ export class Supervisor {
     this.state.held = Object.fromEntries(this.journal)
     this.run.saveMeta({
       campaign: this.state.campaign,
-      ...(this.state.spaceId ? { spaceId: this.state.spaceId } : {}),
       supervisor: this.state.supervisor,
       base: this.state.base,
       varop: this.state.varop,
@@ -1023,13 +1011,6 @@ export class Supervisor {
     const h = (await this.onyx.getEntity(hypothesis)) as {
       name?: string
       summary?: string | null
-      spaceId?: string
-      space?: { id?: string }
-    }
-    const spaceId = extractSpaceId(h) ?? this.state.spaceId
-    if (spaceId && !this.state.spaceId) {
-      this.state.spaceId = spaceId
-      this.save()
     }
     const requestedBase =
       typeof a.props.base_commit === "string" && a.props.base_commit.trim()
@@ -1059,7 +1040,6 @@ export class Supervisor {
       this.end(task, "failed", { failure: "invalid", reason: reason.slice(0, 900) })
       throw new Error(reason)
     }
-    const remoteBase = await resolveRemoteBaseAsync(this.repo, baseCommit, this.cfg.baseBranch)
     const agent = await upsert(
       this.onyx,
       `agent:${slug(this.cfg.name)}:worker:${task}`,
@@ -1086,9 +1066,6 @@ export class Supervisor {
       worktree,
       branch,
       baseCommit,
-      ...(remoteBase.reachable ? { originBaseCommit: remoteBase.commit } : {}),
-      ...(remoteBase.ref ? { originBaseRef: remoteBase.ref } : {}),
-      ...(spaceId ? { spaceId } : {}),
       phase: "running",
       pending: [],
       experiments: [],

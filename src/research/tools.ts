@@ -13,14 +13,7 @@ import type { OnyxClient } from "../sdk"
 
 import { NO_TOOLS, runAgent } from "./agents"
 import { loadConfig, type LoadedConfig, modelFor } from "./config"
-import {
-  changedPaths,
-  measurementOf,
-  resolveRemoteBaseAsync,
-  submitCodePatch,
-  submitCommitPatch,
-  type CodePatchRef,
-} from "./git"
+import { changedPaths, commitAndPushAsync, measurementOf } from "./git"
 import { client, SOURCE, upsert } from "./platform"
 import { limitsText, timeLimits } from "./limits"
 import { ghostPrompt, PACKETS_DIR } from "./prompts"
@@ -566,9 +559,6 @@ const COMMANDS: Record<
       if (!o.m) throw new Usage('-m "<what this experiment tests>"')
       const w = e.run.getWorker(task)
       if (!w) throw new Error(`no worker for task ${task}`)
-      const rawSpaceId = w.spaceId ?? (e.run.store.readMetaFields()?.spaceId as string | undefined)
-      const casSpaceId = rawSpaceId && UUID.test(rawSpaceId) ? rawSpaceId : undefined
-      const casJobId = UUID.test(task) ? task : undefined
       const pending = e.run.read<string[]>(`workers/${task}/pending.json`) ?? []
       if (o.packet && !existsSync(join(w.worktree, o.packet)))
         throw new Usage(
@@ -576,70 +566,13 @@ const COMMANDS: Record<
         )
       // the config is part of the measurement: the site runs an endpoint as the commit's config says
       const measured = [...e.cfg.measurement, relative(e.cfg.root, e.cfg.path)]
-      const scorerPaths = [...new Set([...measured, "onyx/research.json"])]
       const touched = w.measurement ? [] : changedPaths(w.worktree, w.baseCommit, measured)
       if (touched.length)
         throw new Usage(
           `your change touches the measurement (${touched.join(", ")}): only a measurement hypothesis may change how results are measured. Put those files back as they were at ${w.baseCommit.slice(0, 10)} (git diff shows what changed), and if you think the measurement should change, say why in an insight or at the end of your turn: the var-op can propose it`
         )
-      const resolvedRemoteBase = w.originBaseCommit
-        ? {
-            commit: w.originBaseCommit,
-            ref: w.originBaseRef ?? e.cfg.baseBranch,
-            reachable: true,
-          }
-        : await resolveRemoteBaseAsync(w.worktree, w.baseCommit, e.cfg.baseBranch)
-      const submitted = await submitCodePatch({
-        onyx: e.onyx,
-        repo: e.cfg.remote,
-        baseCommit: w.baseCommit,
-        ...(resolvedRemoteBase.reachable ? { remoteBaseCommit: resolvedRemoteBase.commit } : {}),
-        baseBranch: resolvedRemoteBase.ref ?? e.cfg.baseBranch,
-        worktree: w.worktree,
-        branch: w.branch,
-        message: o.m,
-        ...(casSpaceId ? { spaceId: casSpaceId } : {}),
-        ...(casJobId ? { job: casJobId } : {}),
-      })
-      const commit = submitted.commit
+      const commit = await commitAndPushAsync(w.worktree, e.cfg.remote, w.branch, o.m)
       const measurement = measurementOf(w.worktree, commit, e.cfg.measurement)
-      // Ensure `scoringJob` always references a remote-reachable commit or CAS patch (never an
-      // unpushed local CAS base commit from a stacked hypothesis).
-      let scorer = w.measurement ? commit : w.baseCommit
-      let scorerCode: CodePatchRef | undefined
-      let scorerRef: string | undefined =
-        submitted.mode === "cas" ? (submitted.code?.ref ?? e.cfg.baseBranch) : w.branch
-      if (!w.measurement && submitted.mode === "cas" && resolvedRemoteBase.reachable) {
-        if (w.baseCommit === resolvedRemoteBase.commit) {
-          scorer = resolvedRemoteBase.commit
-          scorerRef = resolvedRemoteBase.ref ?? e.cfg.baseBranch
-        } else {
-          const baseMeas = measurementOf(w.worktree, w.baseCommit, scorerPaths)
-          const originMeas = measurementOf(w.worktree, resolvedRemoteBase.commit, scorerPaths)
-          if (baseMeas === originMeas) {
-            scorer = resolvedRemoteBase.commit
-            scorerRef = resolvedRemoteBase.ref ?? e.cfg.baseBranch
-          } else {
-            const patchRef = await submitCommitPatch({
-              onyx: e.onyx,
-              repo: e.cfg.remote,
-              remoteBaseCommit: resolvedRemoteBase.commit,
-              baseBranch: resolvedRemoteBase.ref ?? e.cfg.baseBranch,
-              worktree: w.worktree,
-              targetCommit: w.baseCommit,
-              ...(casSpaceId ? { spaceId: casSpaceId } : {}),
-              ...(casJobId ? { job: casJobId } : {}),
-            })
-            if (!patchRef) {
-              throw new Error(
-                `failed to upload CAS scorer patch for stacked base commit ${w.baseCommit.slice(0, 10)} (measurement or onyx/research.json differs from remote base ${resolvedRemoteBase.commit.slice(0, 10)}); refusing to fall back to stale remote scorer`
-              )
-            }
-            scorer = w.baseCommit
-            scorerCode = patchRef
-          }
-        }
-      }
       // the campaign's limit as it is now, sent with the experiment: its driver stops it there
       const timeLimit = timeLimits(e.run, e.cfg)[ep.type]!
       const id = e.onyx.newId()
@@ -658,12 +591,8 @@ const COMMANDS: Record<
         remote: e.cfg.remote,
         commit,
         branch: w.branch,
-        ...(submitted.mode === "cas" && submitted.code ? { code: submitted.code } : {}),
-        // judged by the measurement it started from (resolved to remote-reachable ref/patch);
-        // a measurement hypothesis, by its own
-        scorer,
-        ...(scorerCode ? { scorerCode } : {}),
-        ...(scorerRef ? { scorerRef } : {}),
+        // judged by the measurement it started from; a measurement hypothesis, by its own
+        scorer: w.measurement ? commit : w.baseCommit,
         timeLimits: timeLimits(e.run, e.cfg),
         name: o.m.slice(0, 500),
         summary: o.m.slice(0, 4000),
@@ -672,7 +601,6 @@ const COMMANDS: Record<
           packet: o.packet ?? null,
           kind,
           measurement,
-          ...(submitted.patchSha256 ? { patch_sha256: submitted.patchSha256 } : {}),
         },
         // for an endpoint that reads the run's records: which there are, as of now
         ...(ep.records ? { records: e.run.store.recordIds() } : {}),
@@ -723,12 +651,7 @@ const COMMANDS: Record<
       e.run.write(`workers/${task}/pending.json`, [...pending, id])
       e.run.appendEvent(
         "experiment_submitted",
-        {
-          endpoint: ep.type,
-          commit,
-          mode: submitted.mode,
-          ...(submitted.patchSha256 ? { patchSha256: submitted.patchSha256 } : {}),
-        },
+        { endpoint: ep.type, commit },
         { task, entityId: id }
       )
       const simEp = gate && e.cfg.endpoints.find((x) => x.type === gate.on && scored(x))

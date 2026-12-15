@@ -359,7 +359,7 @@ test("presignCasBlobs and readCasBlobs post to the CAS storage endpoints", async
     }),
   ])
   const c = new OnyxClient({ baseUrl: "http://x", token: "k", fetch: f.impl })
-  const pre = await c.presignCasBlobs([{ sha256: sha, size: 123, kind: "patch" }])
+  const pre = await c.presignCasBlobs([{ sha256: sha, size: 123, kind: "artifact" }])
   expect(pre.bucket).toBe("onyx-blobs")
   expect(pre.blobs[0]!.exists).toBe(false)
   expect(f.calls[0]!.url).toBe("http://x/api/v1/storage/blobs/presign")
@@ -379,13 +379,13 @@ test("commitCasBlobs posts to POST /api/v1/storage/blobs/commit and supports opt
   expect(await c.commitCasBlobs([])).toEqual({ committed: [], missing: [] })
   expect(f.calls).toHaveLength(0)
 
-  const res = await c.commitCasBlobs([{ sha256: sha, size: 456, kind: "patch" }], { spaceId })
+  const res = await c.commitCasBlobs([{ sha256: sha, size: 456, kind: "artifact" }], { spaceId })
   expect(res).toEqual({ committed: [sha], missing: [] })
   expect(f.calls).toHaveLength(1)
   expect(f.calls[0]!.url).toBe("http://x/api/v1/storage/blobs/commit")
   expect(JSON.parse(f.calls[0]!.init.body as string)).toEqual({
     spaceId,
-    blobs: [{ sha256: sha, size: 456, kind: "patch" }],
+    blobs: [{ sha256: sha, size: 456, kind: "artifact" }],
   })
 })
 

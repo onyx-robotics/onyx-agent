@@ -75,12 +75,6 @@ export interface WorkerState {
   worktree: string
   branch: string
   baseCommit: string
-  /** verified remote-reachable ancestor of `baseCommit` (diff base for CAS `props.code`) */
-  originBaseCommit?: string
-  /** remote branch ref from which `originBaseCommit` is reachable (e.g. `main`) */
-  originBaseRef?: string
-  /** optional space ID for scoping CAS patch uploads */
-  spaceId?: string
   /**
    * running: a turn of its session runs in a slot; waiting: on experiments, holding no slot;
    * queued: its experiments have ended and its next turn is a job in line for a slot; done: reported
@@ -150,8 +144,6 @@ export function recordJobs(results: Record<string, ExperimentResult>): string[] 
 
 export interface RunState {
   campaign: string
-  /** optional space ID of the campaign (for space-scoped CAS patch uploads) */
-  spaceId?: string
   /** the supervisor's own agent (its API key's) */
   supervisor: string
   /** cli: the coding agent its session is of (unset: claude, from before a run could choose) */
