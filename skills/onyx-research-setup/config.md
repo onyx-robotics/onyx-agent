@@ -32,7 +32,7 @@ Paths are from the repository's root.
 | --- | --- | --- |
 | `name` | required | The run's name. Its folder is `.onyx-research/<name, as a slug>/`. |
 | `goal` | required | What to improve and what must stay true, for every agent. Say here which metric matters most: there's no field for it (`greedy` takes the first in `metrics`). |
-| `remote` | required | The git remote the site fetches from. A folder works too (a bare repository), when the site is this machine. |
+| `remote` | required | The git remote workers push their branches to (`research/<run>/<worker>`) and the site fetches from, so this machine needs push access. A folder works too (a bare repository), when the site is this machine. Stop a run before changing it. |
 | `baseBranch` | `main` | The branch runs start from, as `remote` has it. |
 | `editable` | required | The paths workers may change. |
 | `measurement` | `["onyx/endpoints"]` | The paths that define how results are measured. Only a measurement hypothesis changes them. |
