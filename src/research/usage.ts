@@ -12,8 +12,8 @@ export const RESEARCH_COMMANDS: Record<string, { args: string; help: string }> =
     args: "<repo>/onyx/research.json [--minutes <n>]",
     help: `Agents propose hypotheses and test them until the config's minutes are up; what's running then
 is let finish. Ctrl+C stops it, and run again resumes it.
---minutes <n>: on a run already started, propose for n minutes from now. The first time, the
-config's minutes are used.`,
+--minutes <n>: propose for n minutes from now, in place of the config's minutes. On a run already
+started, that much more time.`,
   },
   steer: {
     args: '<config> "<message>"',
@@ -69,7 +69,7 @@ onyx research help
 
 Autoresearch on this machine: a base agent studies the repository (setup), then a var-op proposes
 hypotheses and workers test them on the project's endpoints (run) until the config's minutes are
-up; run again, it resumes (--minutes: with that much more time to propose). Both add the config's endpoint types and metrics the org doesn't have; vocabulary does only
+up; run again, it resumes (--minutes: how long to propose from now). Both add the config's endpoint types and metrics the org doesn't have; vocabulary does only
 that. steer tells the var-op something; board prints its tracks, hypotheses, results and best commits; plot prints the run's plot in the app (a lane per track,
 its score over time); limit shows or changes the run's time limit per experiment on an endpoint
 (a hard cutoff, sent with each experiment); sample runs an endpoint once and keeps what

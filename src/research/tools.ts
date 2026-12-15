@@ -494,11 +494,12 @@ const COMMANDS: Record<
       const item = (await e.onyx.getEntity(ref)) as {
         id: string
         type?: string
-        createdBy?: string | null
-        created_by?: string | null
+        createdBy?: string | { id?: string } | null
+        created_by?: string | { id?: string } | null
       }
-      const author =
-        item.type === "ai_agent" ? item.id : (item.createdBy ?? item.created_by ?? null)
+      // the app names an item's author as {id, name}; an id alone is taken too
+      const by = item.createdBy ?? item.created_by
+      const author = item.type === "ai_agent" ? item.id : typeof by === "string" ? by : by?.id
       if (!author) return "that item has no author to ask"
       const state = e.run.readGhost(author)
       if (state === null)

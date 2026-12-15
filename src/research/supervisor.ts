@@ -380,7 +380,8 @@ export class Supervisor {
     private readonly cfg: LoadedConfig,
     private readonly run: RunDir,
     /**
-     * minutes: resumed with this many more to propose (`onyx research run --minutes`); onyx: the
+     * minutes: how long to propose from now, in place of the config's (`onyx research run
+     * --minutes`); onyx: the
      * platform, in place of the run's keys' clients (tests); runAgent: override agent CLI (tests)
      */
     private readonly opts: {
@@ -460,8 +461,7 @@ export class Supervisor {
       )
     }
     const all = Object.entries(held)
-    if (!all.length) return
-    this.log(`resuming: ${all.length} jobs held when it stopped`)
+    if (all.length) this.log(`resuming: ${all.length} jobs held when it stopped`)
     // ended, with the end unacknowledged: only the report goes again
     for (const [id, h] of all.filter(([, h]) => h.report)) {
       this.journal.set(id, h)
@@ -469,6 +469,17 @@ export class Supervisor {
     }
     const entries = all.filter(([, h]) => !h.report)
     for (const [id, h] of entries) this.hold(id, h)
+    // a worker mid-turn in a job that isn't held has nothing to carry it on (the platform has found
+    // the job lost): it ends here, rather than keep the run open until its grace runs out
+    for (const w of Object.values(this.state.workers)) {
+      if (w.phase !== "running" || held[w.turnJob ?? w.task]) continue
+      if (this.run.isWorkerFinished(w.task)) this.endTask(w.task, "succeeded")
+      else
+        this.endTask(w.task, "failed", {
+          failure: "infra",
+          reason: "its turn was lost when the run stopped",
+        })
+    }
     for (const [id, h] of entries) {
       this.track(this.resumeWorker(id, h)).catch((e: Error) => {
         this.log(`turn ${short(id)} couldn't resume: ${e.message}`)
@@ -561,19 +572,32 @@ export class Supervisor {
     return p
   }
 
-  async start() {
-    baseSession(this.state, this.cfg)
+  /**
+   * The run's time: set when it first starts, and again when it's started with more minutes. Only
+   * these fields are written: what a run before held isn't in the journal yet (resume reads it),
+   * so a save() here would forget it, and the platform would find those jobs lost.
+   */
+  private clock() {
+    const minutes = this.opts.minutes
     if (!this.state.startedAt) {
       this.state.startedAt = Date.now()
-      this.state.deadline = Date.now() + this.cfg.minutes * 60_000
-      this.save()
-    } else if (this.opts.minutes) {
+      this.state.deadline = Date.now() + (minutes ?? this.cfg.minutes) * 60_000
+    } else if (minutes) {
       // resumed with more time: it proposes again from now
-      this.state.deadline = Date.now() + this.opts.minutes * 60_000
+      this.state.deadline = Date.now() + minutes * 60_000
       this.state.varop.idle = false
-      this.save()
-    } else if (this.past())
-      this.log("its time is up: onyx research run <config> --minutes <n> gives it more")
+    } else {
+      if (this.past())
+        this.log("its time is up: onyx research run <config> --minutes <n> gives it more")
+      return
+    }
+    const { startedAt, deadline, varop } = this.state
+    this.run.saveMeta({ startedAt, deadline, varop })
+  }
+
+  async start() {
+    baseSession(this.state, this.cfg)
+    this.clock()
     const onStop = () => {
       this.stopping = true
       this.halt.abort()
