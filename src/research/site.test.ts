@@ -76,8 +76,11 @@ test("what stops a run's experiments from reaching the site is said before the r
   writeFileSync(join(dir, "up"), "")
   writeFileSync(join(dir, "asked"), "")
   await expect(ensureSite(me, () => {})).rejects.toThrow(
-    /enrolled with https:\/\/app.onyxresearch.ai/
+    /enrolled with https:\/\/app.onyxresearch.ai.*enrollment\.json/
   )
+  const legacy = join(dir, "state", "enrolment.json")
+  writeFileSync(legacy, "{}")
+  await expect(ensureSite(me, () => {})).rejects.toThrow(legacy)
   expect(readFileSync(join(dir, "asked"), "utf8")).toBe("")
 })
 

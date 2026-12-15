@@ -169,7 +169,7 @@ Writes are applied once however often they're retried. The Onyx TypeScript SDK (
 | `onyx` exits 4 | Not signed in or not allowed: `onyx login` (`--admin` for admin commands) |
 | `not ready to run` | Fix each line it lists: git, the coding agent, `baseBranch` on the remote |
 | An experiment never starts | No free unit of its type: is the site running? (`onyx site status`; `onyx site up` starts it) |
-| Your own site shows offline in the app | `onyx site up`: it starts the service, and enrols the machine again if the app no longer takes its key |
+| Your own site shows offline in the app | `onyx site up`: it starts the service, and enrolls the machine again if the app no longer takes its key |
 | An experiment ends `refused` | The site's `[policy] unit_types` or `[repos]` doesn't include it |
 | Results are refused | A metric isn't in `metrics` in `research.json`: add it and run again |
 | The base agent fails | Read `.onyx-research/<run name>/logs/base.log` |

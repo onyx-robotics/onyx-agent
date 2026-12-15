@@ -1,7 +1,7 @@
 /**
  * `onyx site …`: this machine as a site, through `onyx-site`, so there's one command to learn.
- * Every argument goes to onyx-site as it is. Two things are added for `onyx site up`: onyx-site is
- * installed if it isn't (with uv), and a new site enrols with the onyx-app this person is signed
+ * Arguments go to onyx-site, using its spelling of `enroll`. For `onyx site up`, onyx-site is
+ * installed if it isn't (with uv), and a new site enrolls with the onyx-app this person is signed
  * in to, so nobody types a server's address twice.
  */
 import type { Command, Context } from "../command"
@@ -13,7 +13,7 @@ import { ensureSiteRunner, runSiteRunner, SITE, tool } from "../../site-runner"
 const MISSING = `the site runner isn't installed, and there's no uv to install it with: install uv (https://docs.astral.sh/uv/), then onyx site up; or uv tool install onyx-site`
 
 /**
- * The onyx-app this person is signed in to (or ONYX_URL names): where a new site enrols by default.
+ * The onyx-app this person is signed in to (or ONYX_URL names): where a new site enrolls by default.
  * And their sign-in, which is what makes a personal site (onyx site up --personal).
  */
 function signedInTo(c: Context): { url: string | null; token: string | null } {
@@ -25,8 +25,19 @@ function signedInTo(c: Context): { url: string | null; token: string | null } {
   }
 }
 
+/** The runner upgrades separately. Only translate the command, never a path or driver name. */
+function runnerArgs(args: string[]): string[] {
+  if (!args.includes("enroll")) return args
+  const cmd = args.findIndex(
+    (arg, i) => !arg.startsWith("-") && args[i - 1] !== "--site" && args[i - 1] !== "--state-dir"
+  )
+  if (args[cmd] === "enroll" && /^onyx-site 0\.1\.[012]$/.test(tool(SITE) ?? ""))
+    return [...args.slice(0, cmd), "enrol", ...args.slice(cmd + 1)]
+  return args
+}
+
 function onyxSite(c: Context, args: string[]): number {
-  const p = runSiteRunner(args, signedInTo(c), { stdio: "inherit" })
+  const p = runSiteRunner(runnerArgs(args), signedInTo(c), { stdio: "inherit" })
   if (p.error)
     throw new CliError(
       "the site runner isn't installed: onyx site up installs it",
@@ -73,7 +84,7 @@ This machine as a site: a machine that runs experiments for research.
   onyx site status   its units, its jobs, and its sync with the app.
 
 A new site is made in the app you're signed in to (onyx login), or Onyx's own; --server names
-another. onyx site help lists every command (init, enrol, run, stop, hold, release, rotate,
+another. onyx site help lists every command (init, enroll, run, stop, hold, release, rotate,
 conformance, service): they're the site runner's (the onyx-site package), which onyx site runs.
 A machine set up for research only has up (its own site), down and status.`,
   async run(c) {

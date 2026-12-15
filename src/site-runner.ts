@@ -5,7 +5,7 @@
  * does (taking jobs, fetching commits, running them, keeping files) is the site runner's own.
  */
 import { spawn, spawnSync, type SpawnSyncOptions } from "node:child_process"
-import { accessSync, constants } from "node:fs"
+import { accessSync, constants, existsSync } from "node:fs"
 import { delimiter, join } from "node:path"
 
 export const SITE = "onyx-site"
@@ -14,6 +14,13 @@ const ASK_MS = 15_000
 /** how long installing the site runner, and bringing a site up, may take (ms) */
 export const INSTALL_MS = 5 * 60_000
 export const UP_MS = 3 * 60_000
+
+/** Match the runner's choice of record, including sites created before 0.1.3. */
+export function enrollmentPath(dir: string): string {
+  const path = join(dir, "enrollment.json")
+  const legacy = join(dir, "enrolment.json")
+  return !existsSync(path) && existsSync(legacy) ? legacy : path
+}
 
 /**
  * A program run without blocking the caller (a run's loops go on meanwhile), killed at `timeout`:
@@ -43,7 +50,8 @@ export function runAsync(
 /** A tool's version line, or null when it isn't on the PATH. */
 export function tool(name: string, args = ["--version"]): string | null {
   try {
-    const p = spawnSync(name, args, { encoding: "utf8", timeout: 15_000, env: process.env })
+    const env = name === SITE ? siteRunnerEnv(args, { url: null, token: null }) : process.env
+    const p = spawnSync(name, args, { encoding: "utf8", timeout: ASK_MS, env })
     return p.status === 0 ? (p.stdout.trim().split("\n")[0] ?? "") : null
   } catch {
     return null
@@ -151,7 +159,7 @@ export async function ensureSiteRunnerAsync(
 
 /**
  * Run the site runner with these arguments. What it prints names its commands as they're typed
- * (`onyx site …`); a new site enrols with `url`; and only the command that makes a personal site
+ * (`onyx site …`); a new site enrolls with `url`; and only the command that makes a personal site
  * (`up --personal`) is given the member's sign-in.
  */
 export function runSiteRunner(

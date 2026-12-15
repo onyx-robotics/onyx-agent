@@ -36,7 +36,7 @@ onyx site up --shared
 ```
 
 `onyx site up` does steps 2 to 5 below in one go: it installs onyx-site if it's missing, writes
-the site file, enrols the machine (your browser opens for an org admin to approve it, and then
+the site file, enrolls the machine (your browser opens for an org admin to approve it, and then
 goes on to the org's Sites page, where the site comes online), and starts the service, which then
 starts again at every login. It ends with the site's page in the app.
 Run it again any time: it does only what's missing, and restarts the service when the site file
@@ -99,6 +99,9 @@ uv tool install onyx-site
 onyx site --version
 ```
 
+For the `enroll` command, use `onyx-site` 0.1.3 or later. If you installed an older version
+with uv, run `uv tool upgrade onyx-site`. Existing sites keep their enrollment.
+
 uv gives it a Python of its own: your drivers run on it. Every command of the site is
 `onyx site <command>`; you never need to call the package's own program.
 
@@ -126,12 +129,12 @@ onyx site init
   no environment variables needed: onyx-site finds these by default
 next:
   1. uncomment one unit in ~/.config/onyx-site/site.toml, and give it your own id
-  2. onyx site enrol
+  2. onyx site enroll
   3. onyx site run
 ```
 
 The site file is ready to use. Its `[site]` section names the site: this machine's hostname, or
-`onyx site init --name "Bench lab"`; edit it any time before you enrol.
+`onyx site init --name "Bench lab"`; edit it any time before you enroll.
 The file already points at onyx-app (`[site].server`; `--server` sets another) and holds
 commented examples of units, one per kind (below). Two things in it are yours to set before real
 use: `[policy].max_deadline_s` is 60 seconds, so set it to your longest job; and the file server
@@ -257,10 +260,10 @@ onyx units gates
 - **A simulator used as a gate watches the robot's limits.** That is all a gate checks: a simulator that watches nothing passes everything. Keep the limits as data beside the drivers (a file both drivers' config points at), so the two can't drift apart.
 - **Nothing here judges how good a run was.** A run on the simulator is scored, if at all, by the research project's scorer for that endpoint, like any other run there.
 
-## 4. Enrol the site
+## 4. Enroll the site
 
 ```bash
-onyx site enrol
+onyx site enroll
 ```
 
 It prints a link and a code:
@@ -278,7 +281,7 @@ it), and approve. The machine stores its key in the state folder's `token` file 
 the site's user can read it) and prints `Enrolled as site Bench lab in …`.
 
 A site enrolled by an older onyx-site may have its key in the OS keyring, which onyx-site no
-longer reads: it logs that it has no key and says to run `onyx site enrol` again.
+longer reads: it logs that it has no key and says to run `onyx site enroll` again.
 
 The key only lets the site run jobs: it can't read or change anything else in Onyx, and it never
 appears in the site file, an environment variable or a log. The site replaces it every 30 days
@@ -498,7 +501,7 @@ ran it (its version and commit) and, under its files, what your driver left.
 | See what it's doing | `onyx site status`, and the service's log (`journalctl --user -u onyx-site`, or the log file on macOS) |
 | Replace its key now | `onyx site rotate` (the old key works ten more minutes) |
 | Retire it, or if the machine is compromised | **Revoke** on Admin → Sites: its keys stop at once |
-| Reinstall the machine | Enrol again; an admin re-approves it as the same site, and its old keys stop |
+| Reinstall the machine | Enroll again; an admin re-approves it as the same site, and its old keys stop |
 
 A unit whose health check fails shows **offline** with the check's reason and gets no jobs. It's
 checked again every minute, and the first check that passes makes it free again.
@@ -518,7 +521,7 @@ there, since a physical rig may need looking at first.
 | You see | Likely |
 |---|---|
 | Admin → Sites says **offline** | The service is down or can't reach onyx-app: `systemctl --user status onyx-site` (or `launchctl list com.onyx.site`), then the log |
-| The log says the key is no longer accepted | The site was revoked: enrol again |
+| The log says the key is no longer accepted | The site was revoked: enroll again |
 | "no local control socket: … path too long" in the log | The state folder's path is too long (step 2); the service still runs, but `hold`, `release` and `stop` can't reach it |
 | Jobs end `failed` / `invalid` with "refused its results" | A metric the driver reports isn't in the org's registry (step 1) |
 | Jobs end `failed` / `refused` | The site's policy refused them: a unit type it doesn't allow, or a repository that wasn't added (`onyx site repo add <url>`) |
@@ -556,6 +559,6 @@ fidelity = "sim"
 
 ```bash
 cd python/site-runner
-uv run onyx-site --site path/to/site.toml enrol   # approve as admin@acme.test
+uv run onyx-site --site path/to/site.toml enroll   # approve as admin@acme.test
 uv run onyx-site --site path/to/site.toml run
 ```

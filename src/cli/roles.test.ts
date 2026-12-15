@@ -44,7 +44,7 @@ test("a site has its site's commands, a research machine all but a shared site's
   for (const shared of [
     ["up", "--shared"],
     ["init"],
-    ["enrol"],
+    ["enroll"],
     ["run"],
     ["hold", "--unit", "rig-1"],
     ["rotate"],
@@ -52,7 +52,7 @@ test("a site has its site's commands, a research machine all but a shared site's
     ["service", "install"],
   ])
     expect(offered("research", "site", shared)).toBe(false)
-  expect(offered("site", "site", ["enrol"]) && offered("all", "site", ["enrol"])).toBe(true)
+  expect(offered("site", "site", ["enroll"]) && offered("all", "site", ["enroll"])).toBe(true)
   expect(offered("all", "site") && offered("all", "research")).toBe(true)
 })
 
