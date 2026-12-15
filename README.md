@@ -40,7 +40,7 @@ The installer stops before installing anything only if it can't run on the machi
    - it signs you in: your browser opens on a page that shows a code, and you approve it there;
    - with choice 1, it makes the machine your own site with that same sign-in, and starts it. There's nothing more to approve. An org admin's browser goes on from the approval to the org's Sites page, where the machine comes online a few seconds later.
 
-   Your own site runs only your own research runs' experiments, never anyone else's. It runs as a background service that starts again at every login (`onyx site status`, `onyx site down`), two experiments at a time: to change that, set `slots` in `~/.config/onyx-site/site.toml`. The running site takes the change up by itself, within a few seconds.
+   Your own site runs only your own jobs, never anyone else's: what you send yourself (`onyx run`) and your research runs' experiments. It runs as a background service that starts again at every login (`onyx site status`, `onyx site down`), two experiments at a time: to change that, set `slots` in `~/.config/onyx-site/site.toml`. The running site takes the change up by itself, within a few seconds.
 
    Choice 1 also installs [uv](https://docs.astral.sh/uv/), which the site runner is installed with, after asking.
 
@@ -180,7 +180,7 @@ Writes are applied once however often they're retried. The Onyx TypeScript SDK (
 - **The agent** (`onyx`) runs the research: a base agent studies your repository, a var-op proposes hypotheses, and workers test them by putting experiments on the queue.
 - **A site** (`onyx site`) takes the experiments for its units off the queue, runs each with a driver on your hardware, and reports the metrics back. Result files stay on the site: the app records where each one is on the site's machine, and the agent downloads them from the site's file server, or, on its own machine's site, reads them where they are.
 
-Apart from those downloads, the agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment whose driver is a command in your repository runs on a site too: your own machine's. A machine is one site. The installer makes yours and starts it (your own site, made with your sign-in, with nothing more to approve or configure), and `onyx research run` brings it up again if it isn't running. It runs only your own runs' experiments, each the way the experiment's commit says, and keeps running between runs; `onyx site down` stops it.
+Apart from those downloads, the agent and the site only talk to the app, so a site can be on the same machine as the agent or on a separate one. An experiment whose driver is a command in your repository runs on a site too: your own machine's. A machine is one site. The installer makes yours and starts it (your own site, made with your sign-in, with nothing more to approve or configure), and `onyx research run` brings it up again if it isn't running. It runs only your own jobs and your runs' experiments, each the way the experiment's commit says, and keeps running between runs; `onyx site down` stops it.
 
 ```mermaid
 flowchart LR

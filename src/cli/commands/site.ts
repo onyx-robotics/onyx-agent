@@ -63,8 +63,9 @@ This machine as a site: a machine that runs experiments for research.
                      Run again, it does only what's missing. Which kind of site depends on what
                      the machine is for (onyx setup --role):
                        yours (all, research)  your own site, made with your sign-in (onyx login):
-                         nothing more to approve. It runs only your own research runs' experiments,
-                         a few at a time. onyx research run does this for you.
+                         nothing more to approve. It runs only your own jobs (onyx run, signed in
+                         as you) and your research runs' experiments, a few at a time. onyx
+                         research run does this for you.
                        a site for others (site, or --shared)  a shared site: your browser opens
                          for an org admin to approve the machine. It runs anyone's experiments
                          on its units (a robot, a test stand, a simulator, GPUs).

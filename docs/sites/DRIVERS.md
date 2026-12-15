@@ -28,6 +28,7 @@ my_rig/
     └── long/params.json     one that runs until it's stopped
 ```
 
+- **What the command needs on this machine is recorded,** because an installed driver has only its own folder, not the rest of the repository. Run `driver new` from the folder the command runs from by hand: it writes that folder as `system_dir` in `[config]` (a job that brings no commit runs the command there), and a `.venv` it finds there as `python` in `[driver]`, so a command starting with `python` and the driver itself use your system's libraries. `--python <path>` names another environment.
 - **How your repositories are laid out is yours.** One repository for all of an org's drivers, a driver beside each system's code, two versions of a driver in two folders: all work. A site asks only that the folder it's pointed at is a driver (it holds a `driver.toml`), at a commit.
 - **Where the folder goes:** in the git repository you're in, as a folder of it, which is right when that's the system's own repository. Outside a repository, it's `~/onyx-drivers/my_rig`, a repository made for it. A driver belongs with the hardware's code, not with a research project's: `driver new` refuses a repository a research run changes.
 - **Its name** is the `name` in its `driver.toml`: what `update`, `use` and `list` call it on a site. On one site a name is one driver's; a second driver with the same name is given another there (`install --as <name>`).
@@ -113,6 +114,7 @@ An instance is kept between jobs, so it can hold things: an open port, a connect
 name = "my_rig"                   # lowercase letters, digits and _
 version = "0.1.0"                 # yours to raise; a result says it, and the commit
 entry = "driver:MyRig"            # the class, module:Class
+python = "~/rig/.venv/bin/python" # optional: the Python it runs on, with its libraries
 
 [unit]
 type = "acme.rig"                 # what experiments name: an asset type in the org's registry,
@@ -129,7 +131,8 @@ time_limit_s = 600                # a job is stopped after this long
 max_speed = 1.5
 ```
 
-- **`hardware` and `hil` units are physical:** they're reset before and after every job, so their driver must have `reset()`.
+- **A driver's `reset()` runs before and after every job,** at any fidelity, on a unit that takes one job at a time. `hardware` and `hil` units are physical: they're always reset, so their driver must have `reset()`.
+- **`python`** names a Python environment the driver runs on, so it can import the libraries already installed there (`pyserial`, a vendor SDK). An absolute path or one from `~`, on the machine the site runs on, Python 3.12 or later: a site runs a copy of the driver's folder, so a path relative to it wouldn't lead there. The environment needs only those libraries; the site loads onyx-site's own part into it. Left out, the driver runs on onyx-site's own Python.
 - **Hard-code no device, port or host** in `driver.py`: read them from `self.config`.
 - **Nothing secret goes in the repository:** no keys, and nothing an experiment mustn't see (a simulator's true parameters, held-out cases). Read those from a file on the site's machine, named in `[config]`.
 - **A site file with `[policy] unit_types`** has to list the driver's type itself.
@@ -141,7 +144,7 @@ max_speed = 1.5
 | `describe()` | When the instance starts | `Unit(self.id, self.config["unit_type"])`: what this unit is | 60 s |
 | `health()` | Between jobs (every `health_interval_s`, 60), after each job, after a failure | `Health(True)`: it can take a job now. `Health.busy("charging")` (optionally `until=`): it can't just now, for a reason of its own that passes (charging, homing, warming up, in use by hand); nothing is wrong, it's given no jobs meanwhile and is never taken out of service for it. `Health(False, "why")`: something is wrong; twice in a row and the unit is out of service until a person looks. Cheap, and it never starts or moves anything |
 | `check(inp)` *(optional)* | Before a job starts | nothing; raise `JobFault` to refuse the job | the job's deadline |
-| `reset()` *(physical units)* | Before and after every job | `RunResult`: what it did | the deadline before; 300 s after |
+| `reset()` *(optional; required for physical units)* | Before and after every job | `RunResult`: what it did | the deadline before; 300 s after |
 | `run(inp, out, ctx)` | To run a job | `RunResult` | the job's deadline |
 | `stop()` | At any time during a job, from another thread, maybe twice: a cancel, the deadline, `onyx site stop` | nothing | `stop_timeout_s` (10) |
 
@@ -165,7 +168,7 @@ out/                empty
 
 `params.json` is what the job asks for. The site reads only `git` from it, to fetch the commit. Everything else means what your `guide.md` says it means.
 
-**2. It calls the instance:** `check(inp)`, then `reset()` if the unit is physical, then `run(inp, out, ctx)`. `ctx` is the job's context:
+**2. It calls the instance:** `check(inp)`, then `reset()` if the driver has one, then `run(inp, out, ctx)`. `ctx` is the job's context:
 
 - `ctx.log(line, level)` writes a line to the job's log, shown live. Only what happened: the site adds its level, time and source, shown as `[WARN]  [16:25:34] [driver]: joint 3 warm`.
 - `ctx.progress(name=value)` sends a live number.
@@ -173,7 +176,7 @@ out/                empty
 - `ctx.cancelled` is True once a stop was asked for, or the deadline passed.
 - `ctx.remaining()` is the seconds left.
 - `ctx.params` is the props again.
-- `ctx.run_process(command, cwd=, env=)` starts a process for the job and gives back a handle. Its output goes to the job's log. `proc.wait()` waits for it and returns its exit code; `proc.end()` ends it and everything it started; `proc.tail_text()` is the end of its output.
+- `ctx.run_process(command, cwd=, env=)` starts a process for the job and gives back a handle. Its output goes to the job's log. `proc.wait()` waits for it and returns its exit code; `proc.end()` ends it and everything it started, Ctrl-C first, so a program that saves its work on Ctrl-C does; `proc.tail_text()` is the end of its output.
 
 **3. A stop can come at any time** during `run`. The site sets `ctx.cancelled` and calls `stop()` in another thread.
 
@@ -197,7 +200,7 @@ out/                empty
 
 **A driver judges nothing.** An experiment's metrics come from the research project's scorer, a program that reads the record. So return the record complete (the raw data, the events, the logs), in plain formats, even when the job fails or is stopped: a failed run's record is what explains it.
 
-**5. Afterwards** the site stores `out/` and reports the end to onyx-app, resending it until it's acknowledged, whatever restarts happen. It then resets the unit if it's physical and checks its health, and only after that offers it again.
+**5. Afterwards** the site stores `out/` and reports the end to onyx-app, resending it until it's acknowledged, whatever restarts happen. It then resets the unit if its driver has `reset()` and checks its health, and only after that offers it again.
 
 ## Its guide
 
@@ -220,7 +223,7 @@ out/                empty
 - **Units that can't run at the same time** (two rigs on one power supply): `describe()` gives them the same `exclusive_group`. The site then runs at most one of them at a time.
 - **A rig that must be homed:** `fidelity = "hardware"` and a `reset()`. It runs before and after every job.
 
-**Libraries your driver needs** (`pyserial`, a vendor SDK) go into onyx-site's Python: `uv tool install --force --with pyserial onyx-site`. What a job's process needs is its own: start it with its own interpreter or environment.
+**Libraries your driver needs** (`pyserial`, a vendor SDK): name the Python environment that has them as `python` in `driver.toml` (above). Without one, put them into onyx-site's Python: `uv tool install --force --with pyserial onyx-site`. What a job's process needs is its own: start it with its own interpreter or environment.
 
 ## Without a driver: a slot on this computer
 

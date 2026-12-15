@@ -47,7 +47,8 @@ changed. `onyx site down` stops the service. Then go to step 6.
 machine set up for research does the same, and `onyx research run` brings it up if it's stopped).
 That is a personal site, made with your sign-in, no admin needed. What it offers is the computer
 itself, running two experiments at a time (`slots` under `[site]`), each the way the experiment's
-own commit says, and it takes only your own runs' experiments. Underneath it is the local program
+own commit says, and it takes only your own jobs: what you send yourself (`onyx run`, signed in as
+you) and your research runs' experiments, never anyone else's. Underneath it is the local program
 driver ([DRIVERS.md](DRIVERS.md), "The example"), not something of its own. It has no file server: its results are read on
 the machine, and the app shows where they are.
 
@@ -196,7 +197,7 @@ onyx site repo add https://github.com/you/project.git
 - **`onyx site repo list`** shows every repository the site runs jobs from, and who added each.
   **`onyx site repo remove <name or URL>`** takes one off: its jobs are refused from then on.
 - **A job from any other repository is refused,** and the refusal names the command to add it.
-- **A personal site** (your own machine, your own runs) accepts any repository instead:
+- **A personal site** (your own machine, your own jobs and runs) accepts any repository instead:
   `any_repository = true` under `[policy]`, which `onyx site up` sets for it.
 
 ### Giving the site read access to a private repository
@@ -387,9 +388,11 @@ motor_rig/
 └── jobs/               two sample jobs: short, and long (runs until stopped)
 ```
 
-- **`driver.py`** starts your command for each job, in the job's folder, with `ONYX_PARAMS` (the
-  job's settings, a JSON file) and `ONYX_OUT` (the folder whose files are kept) in its
-  environment. Its output is the job's log. Grow the class from there: a `health()` that asks
+- **`driver.py`** starts your command for each job with `ONYX_PARAMS` (the job's settings, a
+  JSON file) and `ONYX_OUT` (the folder whose files are kept) in its environment: in the
+  folder you ran `driver new` from (`system_dir` in `driver.toml`), or in a job's commit when
+  it brings one. A `.venv` there becomes the driver's Python (`python` in `driver.toml`), so
+  `python3 run_step.py` runs with your project's libraries. Its output is the job's log. Grow the class from there: a `health()` that asks
   the rig, a `reset()` that homes it, a `stop()` that leaves it safe.
 - **`driver.toml`** lists the units, one entry per rig, each with what tells it apart (its
   serial port, its address). Set `fidelity = "hardware"` for a real rig: it's then reset before
@@ -401,8 +404,22 @@ motor_rig/
 [DRIVERS.md](DRIVERS.md) has the whole contract: every call, a job's folders, what stopping
 means, the faults.
 
-**Libraries your driver needs** (for example `pyserial` for a serial port) go into onyx-site's
-Python, not your own. Install onyx-site again with them:
+**Libraries your driver needs** (for example `pyserial` for a serial port): if they're already in
+a Python environment of yours, name its Python in `driver.toml`, under `[driver]`, and the driver
+runs on it:
+
+```toml
+python = "~/motor_project/.venv/bin/python"
+```
+
+The path starts with `~` or `/`: an installed driver runs from a copy the site makes, not from
+your folder, so a path relative to the driver wouldn't lead to your environment. The environment
+stays where it is, outside the repository, and must be on the machine the site runs on with
+Python 3.12 or later. It needs only your libraries: the site brings onyx-site's own part.
+`driver health`, `try`, `install` and `update` say so in one line when that Python is missing,
+too old, or can't run the driver.
+
+Without an environment of your own, put the libraries into onyx-site's Python instead:
 
 ```bash
 uv tool install --force --with pyserial onyx-site
@@ -420,7 +437,8 @@ onyx site driver try long --stop-after 5  # stop a job partway, as a site does
 ```
 
 Edit and `try` until a job runs and a stopped one leaves the rig safe: after `--stop-after`,
-look at the rig itself. `No module named 'serial'` means a library is missing (step 7).
+look at the rig itself. `No module named 'serial'` means a library is missing from the Python
+the driver runs on (step 7).
 
 ## 9. Install it on the site
 

@@ -21,7 +21,7 @@ A driver for a system that's always running holds a connection to it, not a copy
 | `run(inp, out, ctx) -> RunResult` | one job | do the job and return |
 | `stop() -> None` | from another thread, while `run()` is going, or when nothing is; maybe twice | end the job now and leave the system safe. Returns within 10 s; `run()` then returns too |
 | `check(inp) -> None` (optional) | before a job starts | raise `JobFault` for a request that can't be run. Nothing is started |
-| `reset() -> RunResult` (`hardware` and `hil` units) | before and after every job | put the system back to its known start |
+| `reset() -> RunResult` (optional) | before and after every job, at any fidelity, if the driver has one | put the system back where every job starts: its position, and every setting a job may change (gains, speed and current limits, modes) set again from `[config]`. Raise `UnitFault` if it can't |
 
 `run` never overlaps another `run`, `reset` or `health` on the same instance. Only `stop` arrives while `run` is in flight.
 
@@ -31,7 +31,7 @@ A driver for a system that's always running holds a connection to it, not a copy
 - `out` is an empty folder. Every file written there is kept and handed back: the job's **record**. The job's log is kept beside it (`_onyx/driver.log`).
 - `ctx.log(line, level)` is the job's log, shown live (`self.log` too, from any method). A line is only what happened: the site adds its level, time and source (`[WARN]  [16:25:34] [driver]: …`). `ctx.progress(name=value)` is a live number.
 - `ctx.remaining()` is the seconds left. `ctx.cancelled` turns true when the job was stopped or its time is up. `ctx.wait(seconds)` sleeps, and returns true at once when cancelled: use it instead of `time.sleep`.
-- `ctx.run_process(command, cwd=, env=) -> Process` starts a process for the job, in a process group of its own, with its output going to the job's log. `proc.wait()` returns its exit code once it has exited; `proc.end(grace=15)` ends it and everything it started (SIGTERM, then SIGKILL), and is safe to call twice; `proc.returncode` is None while it runs; `proc.tail_text()` is the end of its output, for a fault's message.
+- `ctx.run_process(command, cwd=, env=) -> Process` starts a process for the job, in a process group of its own, with its output going to the job's log. `command` is a list; numbers in it are passed as their text. `proc.wait()` returns its exit code once it has exited; `proc.end(grace=10)` ends it and everything it started as a person would: Ctrl-C (SIGINT) first, so a program that saves its work on Ctrl-C does, SIGTERM `grace` seconds later if it's still there, then SIGKILL, each sent once; it's safe to call twice; `proc.returncode` is None while it runs. `proc.tail` is its last lines, a list; `proc.tail_text()` is the same joined by ` | ` on one line, for a fault's message only. To read what a process reports, have it write a file in `out` and read that. `stop()` needs only `proc.end()`: don't send signals of your own, and don't change their program to handle SIGTERM.
 - Return `RunResult(conditions={…}, metrics={…}, valid=True, note="")`. `conditions` is anything worth recording beside the files (a version, a hash, a margin). `metrics` are the driver's own numbers about the run. For a research run's experiment they're information on the job, not its metrics, which only a scorer gives; for any other job they're the job's metrics, and their names must be metric properties in the org's registry. `valid=False` says the job ran but its record can't be trusted; `note` says why, in a line.
 
 ## Stopping
@@ -59,13 +59,14 @@ Anything else that escapes `run()` is treated as an infrastructure fault.
 name = "arm_sim"                 # lowercase letters, digits and _
 version = "0.1.0"                # its author's label; a result says it, and the commit
 entry = "driver:ArmSim"          # the class, module:Class
+python = "~/arm/.venv/bin/python"  # optional: the Python it runs on, with its libraries
 
 [unit]
 type = "arm.sim"                 # what experiments name: an asset type in the org's registry.
                                  # A new one is added there when a site installs the driver
 label = "…"                      # what it is, in a line: the type's name in the app
-fidelity = "sim"                 # sim | hil | hardware | build. hardware and hil are reset
-                                 # before and after every job
+fidelity = "sim"                 # sim | hil | hardware | build. reset(), if the driver has
+                                 # one, runs before and after every job, at any fidelity
 instances = [{ id = "arm-sim-1" }]   # one per resource; an entry's other keys are that unit's
                                  # own config
 time_limit_s = 600               # the longest a job may take here; the site stops it after
@@ -74,7 +75,7 @@ time_limit_s = 600               # the longest a job may take here; the site sto
 max_duration_s = 60              # Any keys; they reach the driver as self.config
 ```
 
-A driver runs on onyx-site's Python. A library it imports is installed there (`uv tool install --force --with <library> onyx-site`); what a job's process needs is its own.
+A driver runs on onyx-site's own Python unless `[driver]` names one: `python = "~/project/.venv/bin/python"`, an environment on the site's machine with the libraries it imports (Python 3.12 or later). The path is absolute or starts with `~`, never relative: a site runs a copy of the driver's folder, not the folder. The environment needs only the driver's libraries; the site loads onyx-site's part into it. `driver health`, `try`, `install` and `update` say in one line when it's missing, too old, or can't run the driver. With no environment of the user's, a library goes into onyx-site's Python instead (`uv tool install --force --with <library> onyx-site`). What a job's process needs is its own.
 
 ## Sample jobs
 

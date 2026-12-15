@@ -456,7 +456,7 @@ export interface SiteRow {
   version: string | null
   createdAt: string
   revokedAt: string | null
-  /** a personal site's member, by name: it takes only their runs' jobs. null: shared */
+  /** a personal site's member, by name: it takes only their own and their runs' jobs. null: shared */
   owner: string | null
   /** the runner's last sync: what "online" is judged by */
   lastSyncAt: string | null
