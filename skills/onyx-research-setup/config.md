@@ -41,7 +41,7 @@ Paths are from the repository's root.
 | `agent` | `claude` | The agents' CLI: `claude` or `codex`. |
 | `models` | the CLI's | A model per role: `base`, `varop`, `worker`, `ghost`. |
 | `workers` | `2` | How many worker turns run at once. |
-| `minutes` | `30` | How long agents propose, from the first `onyx research run`. What's running then is let finish. |
+| `minutes` | `30` | How long agents propose, from the first `onyx research run` (its `--minutes` says otherwise). What's running then is let finish. |
 
 ## Each endpoint
 

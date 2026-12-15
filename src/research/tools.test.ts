@@ -457,3 +457,18 @@ test("an experiment is fetched by git: its branch is pushed with what it's stack
   await pool.dispose()
   expect(git(clone, "rev-parse", w.branch)).toBe(kept)
 }, 30_000)
+
+test("ask finds an insight's author, which the app names as {id, name}", async () => {
+  const { run, calls } = fakeRun(
+    (_m, path) =>
+      path === "/entities/insight-1"
+        ? { id: "insight-1", type: "note", createdBy: { id: "author-1", name: "worker 1" } }
+        : Response.json({ error: { code: "not_found", message: "stop here" } }, { status: 404 }),
+    { tracks: [], hypotheses: [] }
+  )
+  run.writeGhost("author-1", "what it learned")
+  const { out } = await research("ask", "insight-1", "why?")
+  // past its state, to its name for the prompt
+  expect(out).not.toContain("left no state")
+  expect(calls.map((c) => c.path)).toEqual(["/entities/insight-1", "/entities/author-1"])
+})

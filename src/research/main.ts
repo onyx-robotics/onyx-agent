@@ -4,7 +4,7 @@
  *   onyx research vocabulary <config>               # its endpoint types and metrics, in the org
  *   onyx research setup <repo>/onyx/research.json   # the base agent studies the repository
  *   onyx research run <repo>/onyx/research.json     # the var-op, workers and endpoints, until done
- *     [--minutes n]                                  # run again: resumes it, n minutes more
+ *     [--minutes n]                                  # propose for n minutes; run again: resumes it
  *   onyx research steer <config> "<message>"        # tell the var-op something
  *   onyx research board <config>                    # its tracks, hypotheses and results
  *   onyx research plot <config>                     # the run's plot in the app
@@ -49,7 +49,7 @@ export async function research(args: string[]): Promise<number> {
       return 0
     case "run": {
       if (!rest[0]) break
-      // run again, it resumes the run; --minutes gives it that much more time to propose
+      // run again, it resumes the run; --minutes: how long it proposes from now
       const i = rest.indexOf("--minutes")
       const minutes = i > 0 ? Number(rest[i + 1]) : undefined
       if (
