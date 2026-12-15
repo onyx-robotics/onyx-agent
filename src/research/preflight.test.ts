@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -91,6 +91,44 @@ describe("research preflight", () => {
     expect(problems({ ...cfg, remote: dir }, real, {})).toEqual([])
     expect(problems({ ...cfg, remote: dir, baseBranch: "dev" }, real, {})[0]).toContain(
       "has no branch dev"
+    )
+  })
+
+  test("a remote that can be read but not pushed to stops it, and nothing is left there", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onyx-preflight-push-"))
+    const repo = join(dir, "project.git")
+    const g = (...a: string[]) => spawnSync("git", ["-C", dir, ...a], { encoding: "utf8" })
+    g("init", "-q", "-b", "main", "src")
+    const src = ["-C", "src", "-c", "user.name=t", "-c", "user.email=t@t"]
+    g(...src, "commit", "-q", "--allow-empty", "-m", "x")
+    g("clone", "-q", "--bare", "src", repo)
+    // ssh with a deploy key: read-only, then one that can write
+    const ssh = (write: boolean) => {
+      const path = join(dir, write ? "ssh-write" : "ssh-read")
+      const deny = `case "$*" in *receive-pack*) echo "ERROR: The key you are authenticating with has been marked as read only." >&2; exit 1;; esac\n`
+      writeFileSync(path, `#!/bin/sh\n${write ? "" : deny}for last; do :; done\neval "$last"\n`, {
+        mode: 0o755,
+      })
+      return path
+    }
+    const real =
+      (write: boolean): Exec =>
+      (cmd, args) => {
+        if (cmd !== "git") return { status: 0, stdout: '{"loggedIn": true}' }
+        const p = spawnSync(cmd, args, {
+          encoding: "utf8",
+          env: { ...process.env, GIT_SSH_COMMAND: ssh(write), GIT_SSH_VARIANT: "simple" },
+        })
+        return { status: p.status, stdout: p.stdout + p.stderr }
+      }
+    const remote = `git@example.invalid:${repo}`
+    const refused = problems({ ...cfg, remote }, real(false), {})
+    expect(refused).toHaveLength(1)
+    expect(refused[0]).toContain("can't push to")
+    expect(refused[0]).toContain("marked as read only")
+    expect(problems({ ...cfg, remote }, real(true), {})).toEqual([])
+    expect(spawnSync("git", ["-C", repo, "branch", "--list"], { encoding: "utf8" }).stdout).toBe(
+      "* main\n"
     )
   })
 })

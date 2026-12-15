@@ -9,6 +9,7 @@ import {
   ensureCloneAsync,
   git,
   measurementOf,
+  pushAsync,
   resolveCommit,
   WorktreePool,
 } from "./git"
@@ -294,4 +295,93 @@ test("WorktreePool resume release() before first acquire() never double-checks o
   await resumedC.release(cLease1.path)
   await resumedC.release(cLease2.path)
   await resumedC.dispose()
+})
+
+test("a push that fails is tried again, one that hangs is stopped, and only pushed branches are deleted", async () => {
+  const root = mkdtempSync(join(tmpdir(), "onyx-push-"))
+  const src = join(root, "src")
+  const remote = join(root, "remote.git")
+  const clone = join(root, "clone")
+  const commit = (dir: string, text: string) => {
+    writeFileSync(join(dir, "a.txt"), text)
+    git(dir, "add", "-A")
+    git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", text)
+    return git(dir, "rev-parse", "HEAD")
+  }
+  mkdirSync(src)
+  git(src, "init", "--quiet", "-b", "main")
+  const base = commit(src, "v1")
+  git(root, "clone", "--quiet", "--bare", src, remote)
+  await ensureCloneAsync(remote, clone, "main")
+  const pool = new WorktreePool(clone, join(root, "worktrees"), 1)
+
+  // refused twice, then taken
+  const tries = join(root, "tries")
+  const hook = join(remote, "hooks", "pre-receive")
+  const count = (body: string) =>
+    writeFileSync(hook, `#!/bin/sh\necho x >> ${tries}\n${body}\n`, { mode: 0o755 })
+  const tried = () => readFileSync(tries, "utf8").split("\n").length - 1
+  mkdirSync(join(remote, "hooks"), { recursive: true })
+  count(`[ $(wc -l < ${tries}) -ge 3 ]`)
+  const pushed = await pool.acquire(base, "research/run/pushed")
+  const c1 = commit(pushed.path, "v2")
+  await pushAsync(pushed.path, remote, c1, pushed.branch, { waitsMs: [1, 1] })
+  expect(tried()).toBe(3)
+  expect(git(remote, "rev-parse", pushed.branch)).toBe(c1)
+  await pool.release(pushed.path)
+  expect(git(clone, "branch", "--list", pushed.branch)).toBe("")
+
+  // refused every time: it says why, and the branch outlives its worktree and a resume
+  count("echo read only >&2; exit 1")
+  const refused = await pool.acquire(base, "research/run/refused")
+  const c2 = commit(refused.path, "v3")
+  const err = await pushAsync(refused.path, remote, c2, refused.branch, { waitsMs: [1] }).catch(
+    (e: Error) => e.message
+  )
+  expect(err).toContain("read only")
+  expect(err).toContain(c2.slice(0, 10))
+  expect(tried()).toBe(5)
+  await pool.release(refused.path)
+  await pool.dispose()
+  expect(git(clone, "rev-parse", refused.branch)).toBe(c2)
+
+  // no answer: stopped at its time, and not tried again
+  const ssh = join(root, "ssh")
+  writeFileSync(ssh, `#!/bin/sh\necho x >> ${tries}\nsleep 20\n`, { mode: 0o755 })
+  git(clone, "config", "core.sshCommand", ssh)
+  const t0 = Date.now()
+  const hung = await pushAsync(clone, "git@example.invalid:you/project.git", c2, "research/run/x", {
+    timeoutMs: 500,
+    waitsMs: [1, 1],
+  }).catch((e: Error) => e.message)
+  expect(hung).toContain("no answer")
+  expect(Date.now() - t0).toBeLessThan(5_000)
+  expect(tried()).toBe(6)
+})
+
+test("the clone follows the config's remote when it changes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "onyx-remote-"))
+  const src = join(root, "src")
+  mkdirSync(src)
+  git(src, "init", "--quiet", "-b", "main")
+  const commit = (m: string) => {
+    git(
+      src,
+      ...["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", m]
+    )
+    return git(src, "rev-parse", "HEAD")
+  }
+  commit("v1")
+  const [one, two, three] = ["one", "two", "three"].map((n) => join(root, `${n}.git`))
+  git(root, "clone", "--quiet", "--bare", src, one!)
+  const clone = join(root, "clone")
+  await ensureCloneAsync(one!, clone, "main")
+  const v2 = commit("v2")
+  git(root, "clone", "--quiet", "--bare", src, two!)
+  expect(await ensureCloneAsync(two!, clone, "main")).toBe(v2)
+  const v3 = commit("v3")
+  git(root, "clone", "--quiet", "--bare", src, three!)
+  ensureClone(three!, clone, "main")
+  expect(resolveCommit(clone, "main")).toBe(v3)
+  expect(git(clone, "config", "--get", "remote.origin.url")).toBe(three!)
 })

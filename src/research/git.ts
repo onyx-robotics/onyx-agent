@@ -143,6 +143,15 @@ async function hasCommitAsync(dir: string, ref: string): Promise<boolean> {
 }
 
 /**
+ * Point the clone at the config's remote when that has changed since it was made (https to ssh,
+ * say): branches are pushed to the clone's `origin`, and jobs tell sites to fetch from the config's.
+ */
+async function followRemoteAsync(dir: string, remote: string) {
+  const url = await gitAsync(dir, "config", "--get", "remote.origin.url").catch(() => "")
+  if (url !== remote) await gitAsync(dir, "remote", "set-url", "origin", remote)
+}
+
+/**
  * A clone of the remote the supervisor makes worktrees from, its files at `base` (the run's
  * baseBranch): the base agent and the var-op read them, so not the remote's default branch.
  */
@@ -153,7 +162,8 @@ export function ensureClone(remote: string, dir: string, base: string) {
       stderr: "pipe",
     })
     if (p.exitCode !== 0) throw new Error(`git clone ${remote}: ${p.stderr.toString()}`)
-  }
+  } else if (git(dir, "config", "--default", "", "--get", "remote.origin.url") !== remote)
+    git(dir, "remote", "set-url", "origin", remote) // followRemoteAsync
   fetchNarrowSync(dir, base)
   const commit = resolveCommit(dir, base)
   // detached, so a worktree can still take the branch; forced, since no one edits this checkout
@@ -178,7 +188,7 @@ export async function ensureCloneAsync(
       })
       const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited])
       if (exitCode !== 0) throw new Error(`git clone ${remote}: ${stderr}`)
-    }
+    } else await followRemoteAsync(dir, remote)
     await fetchNarrowAsync(dir, base, baseCommitHint)
     const commit = await resolveCommitAsync(dir, base)
     if ((await headOfAsync(dir)) !== commit) {
@@ -371,8 +381,15 @@ export class WorktreePool {
     )
   }
 
+  /** Delete a finished worker's local branch, unless it has commits the remote doesn't: a push
+   * that kept failing left them nowhere else. */
   private async pruneResearchBranch(branch: string | null): Promise<void> {
     if (!branch || !branch.startsWith("research/")) return
+    const unpushed = await gitAsync(
+      this.repo,
+      ...["rev-list", "-n1", `refs/heads/${branch}`, "--not", "--remotes=origin"]
+    ).catch(() => "")
+    if (unpushed) return
     for (const activeBranch of this.leaseBranches.values()) {
       if (activeBranch === branch) return
     }
@@ -547,35 +564,81 @@ async function commitLocal(worktree: string, message: string): Promise<string> {
   return gitAsync(worktree, "rev-parse", "HEAD")
 }
 
-/** Commit everything in the worktree (if anything changed) and push its branch; the commit. */
-export function commitAndPush(worktree: string, branch: string, message: string): string {
-  git(worktree, "add", "-A")
-  const dirty =
-    Bun.spawnSync(["git", "diff", "--cached", "--quiet"], { cwd: worktree }).exitCode !== 0
-  if (dirty)
-    git(
-      worktree,
-      "-c",
-      "user.name=onyx-research",
-      "-c",
-      "user.email=research@onyx.local",
-      "commit",
-      "--quiet",
-      "-m",
-      message
-    )
-  git(worktree, "push", "--quiet", "--force", "origin", `HEAD:refs/heads/${branch}`)
-  return git(worktree, "rev-parse", "HEAD")
+/** How long one push may take, and the waits before it's tried again. */
+const PUSH_TIMEOUT_MS = 5 * 60_000
+const PUSH_WAITS_MS = [2_000, 8_000]
+
+/**
+ * Push `commit` to `branch` on `remote`. Every experiment needs its push, so one that fails is
+ * tried again: a network that drops for a moment, or the remote's rate limit, isn't the
+ * experiment's failure. One that hangs is stopped, and isn't: it has had its time.
+ */
+export async function pushAsync(
+  worktree: string,
+  remote: string,
+  commit: string,
+  branch: string,
+  opts: { timeoutMs?: number; waitsMs?: number[] } = {}
+): Promise<void> {
+  const { timeoutMs = PUSH_TIMEOUT_MS, waitsMs = PUSH_WAITS_MS } = opts
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await followRemoteAsync(worktree, remote)
+      return await pushOnce(worktree, `${commit}:refs/heads/${branch}`, timeoutMs)
+    } catch (e) {
+      const wait = waitsMs[attempt]
+      if (wait === undefined || e instanceof PushTimeout)
+        throw new Error(
+          `couldn't push ${branch} to ${remote}: ${(e as Error).message}. The commit ${commit.slice(0, 10)} is kept on that branch in this machine's clone`
+        )
+      await Bun.sleep(wait)
+    }
+  }
 }
 
-/** commitAndPush, without blocking. */
+class PushTimeout extends Error {}
+
+async function pushOnce(worktree: string, refspec: string, timeoutMs: number): Promise<void> {
+  const proc = Bun.spawn(["git", "push", "--quiet", "--force", "origin", refspec], {
+    cwd: worktree,
+    stdout: "ignore",
+    stderr: "pipe",
+  })
+  const reader = proc.stderr.getReader()
+  const said = (async () => {
+    const decoder = new TextDecoder()
+    let text = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return text.trim()
+      text += decoder.decode(value, { stream: true })
+    }
+  })()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<"late">((r) => {
+    timer = setTimeout(() => r("late"), timeoutMs)
+  })
+  const ended = await Promise.race([Promise.all([said, proc.exited]), late])
+  clearTimeout(timer)
+  if (ended === "late") {
+    proc.kill()
+    // what git started (ssh) can outlive it with the pipe open: don't wait for that
+    await reader.cancel().catch(() => undefined)
+    throw new PushTimeout(`no answer in ${Math.round(timeoutMs / 1000)} s`)
+  }
+  const [stderr, exitCode] = ended
+  if (exitCode !== 0) throw new Error(stderr || `git push exited ${exitCode}`)
+}
+
+/** Commit everything in the worktree (if anything changed) and push its branch; the commit. */
 export async function commitAndPushAsync(
   worktree: string,
+  remote: string,
   branch: string,
   message: string
 ): Promise<string> {
   const commit = await commitLocal(worktree, message)
-  await gitAsync(worktree, "push", "--quiet", "--force", "origin", `HEAD:refs/heads/${branch}`)
+  await pushAsync(worktree, remote, commit, branch)
   return commit
 }
 

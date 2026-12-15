@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -415,14 +422,28 @@ test("an experiment is fetched by git: its branch is pushed with what it's stack
   }
   expect(paths.filter((p) => p.startsWith("/storage"))).toEqual([])
 
-  // a push that fails is the experiment's failure: no job is sent
-  git(w.path, "remote", "set-url", "origin", join(root, "gone.git"))
+  // the config's remote changed: the branch is pushed where the job says to fetch it
+  const moved = join(root, "moved.git")
+  git(root, "clone", "--quiet", "--bare", remote, moved)
+  const cfg = readFileSync(cfgPath, "utf8")
+  writeFileSync(cfgPath, cfg.replace(remote, moved))
   writeFileSync(join(w.path, "solver.py"), "x = 4\n")
+  expect((await experiment("to the new remote")).code).toBe(0)
+  const there = git(w.path, "rev-parse", "HEAD")
+  expect(batches[2]![0]!.props.git).toEqual({ url: moved, commit: there, ref: w.branch })
+  expect(git(moved, "rev-parse", w.branch)).toBe(there)
+  expect(git(remote, "rev-parse", w.branch)).toBe(own)
+
+  // a push that keeps failing is the experiment's failure: no job is sent, and its commit is kept
+  renameSync(moved, join(root, "gone.git"))
+  writeFileSync(join(w.path, "solver.py"), "x = 5\n")
   const failed = await experiment("can't be pushed")
   expect(failed.code).toBe(1)
-  expect(failed.out).toContain("push")
-  expect(batches).toHaveLength(2)
+  expect(failed.out).toContain("couldn't push research/run/w2")
+  expect(batches).toHaveLength(3)
+  const kept = git(w.path, "rev-parse", "HEAD")
 
   await pool.release(w.path)
   await pool.dispose()
-})
+  expect(git(clone, "rev-parse", w.branch)).toBe(kept)
+}, 30_000)

@@ -17,7 +17,7 @@ import { parseArgs } from "node:util"
 import { runAgent, workerTools } from "./agents"
 import { OnyxClient } from "../sdk"
 import { loadConfig, modelFor } from "./config"
-import { addWorktree, commitAndPush, ensureClone, git, resolveCommit } from "./git"
+import { addWorktree, commitAndPushAsync, ensureClone, git, pushAsync, resolveCommit } from "./git"
 import { exchangeRunKey, signIn, WORK_SCOPE } from "./platform"
 import { preflight } from "./preflight"
 import { ensureSiteFor, siteFolder } from "./site"
@@ -215,7 +215,7 @@ The best so far: ${metric.key}=${best.value}.`
       })
       session = r.session ?? session
       n++
-      const commit = commitAndPush(worktree, branch, `greedy change ${n}`)
+      const commit = await commitAndPushAsync(worktree, cfg.remote, branch, `greedy change ${n}`)
       const m = await measure(commit, branch)
       const value = m.metrics[metric.key]
       const keep =
@@ -234,14 +234,7 @@ The best so far: ${metric.key}=${best.value}.`
     }
     log(`done: ${n} changes, best ${metric.key}=${best.value} at ${best.commit}`)
     // the best commit stays reachable on the remote for scoring
-    git(
-      worktree,
-      "push",
-      "--quiet",
-      "--force",
-      "origin",
-      `${best.commit}:refs/heads/${branch}-best`
-    )
+    await pushAsync(worktree, cfg.remote, best.commit, `${branch}-best`)
   } finally {
     run.close()
   }

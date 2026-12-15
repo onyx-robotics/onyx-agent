@@ -571,7 +571,7 @@ const COMMANDS: Record<
         throw new Usage(
           `your change touches the measurement (${touched.join(", ")}): only a measurement hypothesis may change how results are measured. Put those files back as they were at ${w.baseCommit.slice(0, 10)} (git diff shows what changed), and if you think the measurement should change, say why in an insight or at the end of your turn: the var-op can propose it`
         )
-      const commit = await commitAndPushAsync(w.worktree, w.branch, o.m)
+      const commit = await commitAndPushAsync(w.worktree, e.cfg.remote, w.branch, o.m)
       const measurement = measurementOf(w.worktree, commit, e.cfg.measurement)
       // the campaign's limit as it is now, sent with the experiment: its driver stops it there
       const timeLimit = timeLimits(e.run, e.cfg)[ep.type]!
