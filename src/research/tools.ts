@@ -57,12 +57,12 @@ interface Env {
 }
 
 function env(): Env {
-  const run = runFromEnv()
   const cfgPath = process.env.ONYX_RESEARCH_CONFIG
   if (!cfgPath) throw new Error("ONYX_RESEARCH_CONFIG isn't set")
   const agent = process.env.ONYX_AGENT
   if (!agent) throw new Error("ONYX_AGENT isn't set")
-  return { run, cfg: loadConfig(cfgPath), onyx: client(), agent }
+  const cfg = loadConfig(cfgPath)
+  return { run: runFromEnv(), cfg, onyx: client(), agent }
 }
 
 const board = (run: RunDir) => run.read<Board>("board.json") ?? { tracks: [], hypotheses: [] }

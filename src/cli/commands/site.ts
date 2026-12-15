@@ -78,8 +78,10 @@ conformance, service): they're the site runner's (the onyx-site package), which 
 A machine set up for research only has up (its own site), down and status.`,
   async run(c) {
     const argv = c.argv[0] === "help" || c.argv.length === 0 ? ["--help"] : c.argv
-    if (argv[0] === "--help" && tool(SITE) === null) {
-      // before the site runner is here, what there is to say is this command's own
+    const asked = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv
+    if ((asked.includes("--help") || asked.includes("-h")) && tool(SITE) === null) {
+      // before the site runner is here, what there is to say is this command's own: asking how
+      // `up` works doesn't install it
       c.io.stdout(`${site.usage}\n`)
       return EXIT.ok
     }

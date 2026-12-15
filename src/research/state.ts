@@ -349,8 +349,14 @@ export class RunDir {
 export function runFromEnv(): RunDir {
   const dir = process.env.ONYX_RESEARCH_RUN
   if (!dir) throw new Error("ONYX_RESEARCH_RUN isn't set: this command runs inside a research run")
+  // opening a run's folder makes it: one that isn't there is a mistake, not a new run
+  if (!runExists(dir)) throw new Error(`ONYX_RESEARCH_RUN: there's no research run in ${dir}`)
   return new RunDir(dir)
 }
+
+/** Whether a run was set up in this folder (its store, or an older run's files). */
+export const runExists = (dir: string) =>
+  existsSync(join(dir, "state.db")) || existsSync(join(dir, "state.json"))
 
 /**
  * The base agent's session, to fork the run's agents from: there once setup has run, and of the

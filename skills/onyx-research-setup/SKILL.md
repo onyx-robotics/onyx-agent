@@ -5,7 +5,7 @@ description: Set a repository up for an Onyx research run (onyx research), with 
 
 # Setting a repository up for an Onyx research run
 
-A run needs, in the repository: `onyx/research.json`, a driver and a guide for each endpoint, and names for the endpoints' types and the metrics, which the run adds to the org's registry. You write them with the user, check each one works, and hand over `onyx research setup` and `run`. The package README's "Run research" is the same path for a person; use the `onyx` skill for the CLI itself.
+A run needs, in the repository: `onyx/research.json`, a driver and a guide for each endpoint, and names for the endpoints' types and the metrics, which the run adds to the org's registry. You write them with the user, check each one works, and hand over `onyx research setup` and `run`. `config.md`, beside this file, has every field of the config and how a `run` command is run. Use the `onyx` skill for the CLI itself.
 
 Work in this order. Don't write files before step 2's answers, and don't start a run: that's the user's call (step 8).
 
@@ -54,6 +54,8 @@ Name each endpoint type and each metric `<namespace>.<name>`, one namespace for 
 
 ## 4. Endpoints this machine runs
 
+Their commands run as jobs on this machine's own site, in a fresh checkout, with the service's `PATH` and not your shell's: read "Where a `run` command runs" in `config.md` before you write one.
+
 For each, write in `onyx/endpoints/`:
 
 - **The run** (`run` in the config; `driver` is its older name): a command, run in a checkout of an experiment's commit, from the repository's root, with the worker's packet path appended if it named one. It prints its log, writes what it measured to `$ONYX_OUT` (raw: times, counts, traces, not conclusions) and exits 0. A failure says why in its last lines. It judges nothing: no number it prints is a metric. Keep it honest: measure the way the user does, time against a reference where speed matters, check validity.
@@ -66,7 +68,7 @@ For each, write in `onyx/endpoints/`:
 
 ## 5. The config
 
-Write `onyx/research.json` (fields: the package README, "Run research"). Then:
+Write `onyx/research.json` (every field, with its default: `config.md`). Then:
 
 - `remote`: the URL every endpoint fetches from, exactly; workers push there.
 - `capacity`: what the endpoint really runs at once (1 for a single rig). `timeoutS`: the time limit per experiment the run starts with, a hard cutoff sent with each experiment to the driver (`time_limit_s` in its params); the user can change it during a run (`onyx research limit`).
@@ -105,7 +107,7 @@ Both commands work with a site on another machine (a shared site, with nothing r
 Nothing goes to the run unchecked:
 
 1. `onyx research vocabulary onyx/research.json` adds the config's endpoint types and metrics the org doesn't have (setup and run do it too; a site's check below needs them first). For each key it didn't add, `onyx registry show props <metric>` has the direction the config says.
-2. Each driver stops an experiment at its `time_limit_s` (in the job's params, `$ONYX_PARAMS` for `local_program`): the site-runner only passes it on.
+2. Each site endpoint's driver stops an experiment at its `time_limit_s` (in the job's params): the site-runner only passes it on. An endpoint with a `run` needs no check: the machine's slots stop it themselves.
 3. Each endpoint's `run` of this machine, in a clean checkout of `HEAD` (`git worktree add /tmp/check HEAD`): runs and leaves its files; and the scorer of each endpoint that has one, pushed, on the site on a sample record (`onyx research score`): it reports every metric's key. An endpoint left without a scorer: the user said so.
 4. Each site's read access, as it will fetch: with `GIT_SSH_COMMAND="ssh -i <its key> -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"`, `git ls-remote <remote> main` answers, and a push with that key is refused.
 5. Each site endpoint: one job by hand on a pushed commit (`onyx run -f -` with `on`, and `props.git` = `{url, commit, ref}`), ended `succeeded` (`onyx jobs get <id>`), with its files on the site (`<state>/files/<job>/1/`; a run reports no metrics).
@@ -119,6 +121,13 @@ Tell the user what you set up and what you checked, then the commands:
 onyx research setup onyx/research.json   # the base agent studies the repository (minutes, a few dollars)
 onyx research run onyx/research.json     # until minutes are up; keep the terminal and machine on
 onyx research steer onyx/research.json "<a note for the var-op>"
+onyx research board onyx/research.json   # hypotheses, results and the best commits so far
+```
+
+Nothing is merged for the user. To take a commit that `board` shows, from the repository on this machine:
+
+```bash
+git fetch .onyx-research/<run>/repo <commit> && git switch -c <branch> FETCH_HEAD
 ```
 
 Starting a run is theirs to decide: say how long it lasts and that it spends their coding-agent usage, and start it only if they ask, in the background or in their terminal. After setup, read its summary (`.onyx-research/<run>/base-summary.md`) with them: if the base agent misunderstood the problem, fix the goal or a guide and run setup again.

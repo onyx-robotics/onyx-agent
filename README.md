@@ -89,7 +89,7 @@ What your coding agent does in step 2 of the [Quickstart](#quickstart), by hand:
 
 1. **Write an endpoint**: something that runs one experiment, and something that judges it. A program (`onyx/endpoints/bench.py`) that runs in a checkout of the experiment's commit, leaves what it measured in `$ONYX_OUT` and exits 0. A scorer (`onyx/endpoints/score.py`) that reads those files from `$ONYX_RECORD` and ends with a line `METRICS {"solver.speedup": 3.2}`. The run never judges itself: only the scorer's numbers are metrics. And a short guide (`onyx/endpoints/bench.md`) for the agents: what it measures, how long it takes, its rules. Run it once yourself.
 
-2. **Write `onyx/research.json`**, like [this example](docs/examples/research.json).
+2. **Write `onyx/research.json`**, like [this example](docs/examples/research.json). [Every field](skills/onyx-research-setup/config.md) has its default there, and where a `run` command runs.
 
    - Name types and metrics `<namespace>.<name>`, and list every metric a scorer reports (each can have a `label` and `unit`): the run adds the ones your org doesn't have to its registry.
    - An endpoint on a site has `"site": true` instead of a `run` command (`driver`, in older configs).
@@ -106,6 +106,7 @@ What your coding agent does in step 2 of the [Quickstart](#quickstart), by hand:
    onyx research setup onyx/research.json     # checks this machine; the base agent studies the repository
    onyx research run onyx/research.json       # agents propose and test changes until the minutes are up
    onyx research steer onyx/research.json "try caching the factorisation"
+   onyx research board onyx/research.json     # its hypotheses, results and best commits
    onyx research sample onyx/research.json    # run an endpoint once and keep what it left, to write its scorer against
    onyx research score onyx/research.json     # check the pushed scorer on the site, on that record
    onyx research rescore onyx/research.json   # score the run's kept records again, after changing a scorer

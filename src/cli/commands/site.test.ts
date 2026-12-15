@@ -1,7 +1,7 @@
 /** `onyx site`: onyx-site through the onyx command (site.ts). */
 import { expect, test } from "bun:test"
 import { readConfig } from "../config"
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -84,6 +84,20 @@ test("without onyx-site or uv to install it with, it says how to get it", async 
   const r = await onyx(["site", "up"], { PATH: empty, ONYX_CONFIG: config })
   expect(r.code).not.toBe(0)
   expect(r.err).toContain("uv tool install onyx-site")
+})
+
+test("without onyx-site, --help on any of its commands is onyx site's own, and installs nothing", async () => {
+  const config = join(mkdtempSync(join(tmpdir(), "onyx-cfg-")), "config.json")
+  const bin = mkdtempSync(join(tmpdir(), "onyx-uv-"))
+  const called = join(bin, "called")
+  writeFileSync(join(bin, "uv"), `#!/bin/sh\necho "$*" >> "${called}"\nexit 1\n`)
+  chmodSync(join(bin, "uv"), 0o755)
+  for (const args of [["-h"], ["up", "--help"], ["up", "-h"], ["driver", "new", "--help"]]) {
+    const r = await onyx(["site", ...args], { PATH: `${bin}:/usr/bin:/bin`, ONYX_CONFIG: config })
+    expect(r.code).toBe(0)
+    expect(r.out).toStartWith("onyx site up ")
+  }
+  expect(existsSync(called)).toBe(false)
 })
 
 test("onyx setup --role site remembers it, and asks nothing of research's", async () => {

@@ -279,6 +279,16 @@ test("<command> --help prints the command's usage, exit 0 (#255)", async () => {
   expect(calls).toEqual([])
 })
 
+test("a command outside a run says so, and makes no folder", async () => {
+  fakeRun(() => ({}), proposeBoard)
+  const nowhere = join(mkdtempSync(join(tmpdir(), "onyx-tools-")), "some-run")
+  process.env.ONYX_RESEARCH_RUN = nowhere
+  const r = await research("board")
+  expect(r.code).toBe(1)
+  expect(r.out).toContain(`there's no research run in ${nowhere}`)
+  expect(existsSync(nowhere)).toBe(false)
+})
+
 test("an unknown flag is a usage error with the command's usage, exit 2 (#255)", async () => {
   const { calls } = fakeRun(() => ({}), proposeBoard)
   const r = await research("insight", "--bogus", "x")

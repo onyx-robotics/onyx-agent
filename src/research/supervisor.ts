@@ -64,6 +64,7 @@ import {
   type ExperimentResult,
   type HeldJob,
   RunDir,
+  runExists,
   type RunState,
   type TrackRecord,
   type TurnNote,
@@ -80,7 +81,7 @@ import {
   siteSlotsNow,
   siteWatch,
 } from "./site"
-import { relatedText } from "./tools"
+import { boardText, relatedText } from "./tools"
 
 export const slug = (s: string) =>
   s
@@ -2264,6 +2265,19 @@ export function plotLink(run: RunDir): string | null {
   return state?.campaign && key?.url
     ? `${key.url.replace(/\/+$/, "")}/items/${state.campaign}/plot`
     : null
+}
+
+/** The run's board as the var-op reads it, for a person: reads the run's folder, and never makes one. */
+export function boardOf(cfgPath: string): string {
+  const cfg = loadConfig(cfgPath)
+  if (!runExists(runDirPathFor(cfg)))
+    throw new Error("no run here yet: run `onyx research setup` first")
+  const run = runDirFor(cfg)
+  try {
+    return boardText(run, cfg)
+  } finally {
+    run.close()
+  }
 }
 
 /**
