@@ -311,7 +311,7 @@ if [ "$setup" = 0 ]; then
   else echo "Installed. Next: onyx setup --role $role"; fi
   exit 0
 fi
-# at the terminal when there is one: setup signs you in, and a site enrols, in your browser
+# at the terminal when there is one: setup signs you in, and a site enrolls, in your browser
 code=0
 if [ -n "$tty" ]; then ONYX_INSTALLER=1 "$dir/onyx" setup --role "$role" --human <"$tty" || code=$?
 else ONYX_INSTALLER=1 "$dir/onyx" setup --role "$role" --human || code=$?; fi

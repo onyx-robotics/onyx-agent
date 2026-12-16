@@ -36,7 +36,7 @@ import {
   type ResearchConfig,
   vocabularyOf,
 } from "./config"
-import { ensureCloneAsync, resolveCommitAsync, resolveRemoteBaseAsync, WorktreePool } from "./git"
+import { ensureCloneAsync, resolveCommitAsync, WorktreePool } from "./git"
 import { limitsText, setTimeLimit, timeLimits } from "./limits"
 import {
   agentItem,
@@ -64,6 +64,7 @@ import {
   type ExperimentResult,
   type HeldJob,
   RunDir,
+  runExists,
   type RunState,
   type TrackRecord,
   type TurnNote,
@@ -80,7 +81,7 @@ import {
   siteSlotsNow,
   siteWatch,
 } from "./site"
-import { relatedText } from "./tools"
+import { boardText, relatedText } from "./tools"
 
 export const slug = (s: string) =>
   s
@@ -89,14 +90,6 @@ export const slug = (s: string) =>
     .replace(/^-|-$/g, "")
 const short = (id: string) => id.slice(-8)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
-function extractSpaceId(entity: unknown): string | undefined {
-  if (!entity || typeof entity !== "object") return undefined
-  const e = entity as { spaceId?: unknown; space?: { id?: unknown } }
-  if (typeof e.spaceId === "string" && e.spaceId) return e.spaceId
-  if (typeof e.space?.id === "string" && e.space.id) return e.space.id
-  return undefined
-}
 
 /**
  * After the deadline, what's running gets this long to finish. Turns have no time limit of their
@@ -274,7 +267,6 @@ export async function setup(cfgPath: string) {
       summary: cfg.goal.slice(0, 4000),
       status: "active",
     })
-    const campaignSpaceId = extractSpaceId(await onyx.getEntity(campaign).catch(() => null))
     const base = await upsert(
       onyx,
       `agent:${slug(cfg.name)}:base`,
@@ -286,12 +278,10 @@ export async function setup(cfgPath: string) {
       agentItem(cfg.name, "variational operator", "var_op", cfg, "varop")
     )
     const prior = run.read<RunState>("state.json")
-    const spaceId = campaignSpaceId ?? prior?.spaceId
     const state: RunState = prior
-      ? { ...prior, ...(spaceId ? { spaceId } : {}) }
+      ? prior
       : {
           campaign,
-          ...(spaceId ? { spaceId } : {}),
           supervisor: me.actor?.id ?? "",
           base: { agent: base, session: null },
           varop: { agent: varop, session: null, lastWake: 0, wakes: 0 },
@@ -390,7 +380,8 @@ export class Supervisor {
     private readonly cfg: LoadedConfig,
     private readonly run: RunDir,
     /**
-     * minutes: resumed with this many more to propose (`onyx research run --minutes`); onyx: the
+     * minutes: how long to propose from now, in place of the config's (`onyx research run
+     * --minutes`); onyx: the
      * platform, in place of the run's keys' clients (tests); runAgent: override agent CLI (tests)
      */
     private readonly opts: {
@@ -417,7 +408,6 @@ export class Supervisor {
     this.state.held = Object.fromEntries(this.journal)
     this.run.saveMeta({
       campaign: this.state.campaign,
-      ...(this.state.spaceId ? { spaceId: this.state.spaceId } : {}),
       supervisor: this.state.supervisor,
       base: this.state.base,
       varop: this.state.varop,
@@ -471,8 +461,7 @@ export class Supervisor {
       )
     }
     const all = Object.entries(held)
-    if (!all.length) return
-    this.log(`resuming: ${all.length} jobs held when it stopped`)
+    if (all.length) this.log(`resuming: ${all.length} jobs held when it stopped`)
     // ended, with the end unacknowledged: only the report goes again
     for (const [id, h] of all.filter(([, h]) => h.report)) {
       this.journal.set(id, h)
@@ -480,6 +469,17 @@ export class Supervisor {
     }
     const entries = all.filter(([, h]) => !h.report)
     for (const [id, h] of entries) this.hold(id, h)
+    // a worker mid-turn in a job that isn't held has nothing to carry it on (the platform has found
+    // the job lost): it ends here, rather than keep the run open until its grace runs out
+    for (const w of Object.values(this.state.workers)) {
+      if (w.phase !== "running" || held[w.turnJob ?? w.task]) continue
+      if (this.run.isWorkerFinished(w.task)) this.endTask(w.task, "succeeded")
+      else
+        this.endTask(w.task, "failed", {
+          failure: "infra",
+          reason: "its turn was lost when the run stopped",
+        })
+    }
     for (const [id, h] of entries) {
       this.track(this.resumeWorker(id, h)).catch((e: Error) => {
         this.log(`turn ${short(id)} couldn't resume: ${e.message}`)
@@ -572,19 +572,32 @@ export class Supervisor {
     return p
   }
 
-  async start() {
-    baseSession(this.state, this.cfg)
+  /**
+   * The run's time: set when it first starts, and again when it's started with more minutes. Only
+   * these fields are written: what a run before held isn't in the journal yet (resume reads it),
+   * so a save() here would forget it, and the platform would find those jobs lost.
+   */
+  private clock() {
+    const minutes = this.opts.minutes
     if (!this.state.startedAt) {
       this.state.startedAt = Date.now()
-      this.state.deadline = Date.now() + this.cfg.minutes * 60_000
-      this.save()
-    } else if (this.opts.minutes) {
+      this.state.deadline = Date.now() + (minutes ?? this.cfg.minutes) * 60_000
+    } else if (minutes) {
       // resumed with more time: it proposes again from now
-      this.state.deadline = Date.now() + this.opts.minutes * 60_000
+      this.state.deadline = Date.now() + minutes * 60_000
       this.state.varop.idle = false
-      this.save()
-    } else if (this.past())
-      this.log("its time is up: onyx research run <config> --minutes <n> gives it more")
+    } else {
+      if (this.past())
+        this.log("its time is up: onyx research run <config> --minutes <n> gives it more")
+      return
+    }
+    const { startedAt, deadline, varop } = this.state
+    this.run.saveMeta({ startedAt, deadline, varop })
+  }
+
+  async start() {
+    baseSession(this.state, this.cfg)
+    this.clock()
     const onStop = () => {
       this.stopping = true
       this.halt.abort()
@@ -1022,13 +1035,6 @@ export class Supervisor {
     const h = (await this.onyx.getEntity(hypothesis)) as {
       name?: string
       summary?: string | null
-      spaceId?: string
-      space?: { id?: string }
-    }
-    const spaceId = extractSpaceId(h) ?? this.state.spaceId
-    if (spaceId && !this.state.spaceId) {
-      this.state.spaceId = spaceId
-      this.save()
     }
     const requestedBase =
       typeof a.props.base_commit === "string" && a.props.base_commit.trim()
@@ -1058,7 +1064,6 @@ export class Supervisor {
       this.end(task, "failed", { failure: "invalid", reason: reason.slice(0, 900) })
       throw new Error(reason)
     }
-    const remoteBase = await resolveRemoteBaseAsync(this.repo, baseCommit, this.cfg.baseBranch)
     const agent = await upsert(
       this.onyx,
       `agent:${slug(this.cfg.name)}:worker:${task}`,
@@ -1085,9 +1090,6 @@ export class Supervisor {
       worktree,
       branch,
       baseCommit,
-      ...(remoteBase.reachable ? { originBaseCommit: remoteBase.commit } : {}),
-      ...(remoteBase.ref ? { originBaseRef: remoteBase.ref } : {}),
-      ...(spaceId ? { spaceId } : {}),
       phase: "running",
       pending: [],
       experiments: [],
@@ -2264,6 +2266,19 @@ export function plotLink(run: RunDir): string | null {
   return state?.campaign && key?.url
     ? `${key.url.replace(/\/+$/, "")}/items/${state.campaign}/plot`
     : null
+}
+
+/** The run's board as the var-op reads it, for a person: reads the run's folder, and never makes one. */
+export function boardOf(cfgPath: string): string {
+  const cfg = loadConfig(cfgPath)
+  if (!runExists(runDirPathFor(cfg)))
+    throw new Error("no run here yet: run `onyx research setup` first")
+  const run = runDirFor(cfg)
+  try {
+    return boardText(run, cfg)
+  } finally {
+    run.close()
+  }
 }
 
 /**

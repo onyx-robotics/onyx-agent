@@ -1,9 +1,16 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { ensureCloneAsync, git, submitCodePatch, WorktreePool } from "./git"
+import { checkout, ensureCloneAsync, git, WorktreePool } from "./git"
 import { RunDir } from "./state"
 import { type Board, runTool } from "./tools"
 
@@ -279,6 +286,16 @@ test("<command> --help prints the command's usage, exit 0 (#255)", async () => {
   expect(calls).toEqual([])
 })
 
+test("a command outside a run says so, and makes no folder", async () => {
+  fakeRun(() => ({}), proposeBoard)
+  const nowhere = join(mkdtempSync(join(tmpdir(), "onyx-tools-")), "some-run")
+  process.env.ONYX_RESEARCH_RUN = nowhere
+  const r = await research("board")
+  expect(r.code).toBe(1)
+  expect(r.out).toContain(`there's no research run in ${nowhere}`)
+  expect(existsSync(nowhere)).toBe(false)
+})
+
 test("an unknown flag is a usage error with the command's usage, exit 2 (#255)", async () => {
   const { calls } = fakeRun(() => ({}), proposeBoard)
   const r = await research("insight", "--bogus", "x")
@@ -288,99 +305,49 @@ test("an unknown flag is a usage error with the command's usage, exit 2 (#255)",
   expect(calls).toEqual([])
 })
 
-test("onyx research experiment on a stacked hypothesis (--base <local_CAS_commit>) submits remote-reachable base_commit and scorer", async () => {
+test("an experiment is fetched by git: its branch is pushed with what it's stacked on and the scorer it's judged by, and nothing goes to storage", async () => {
   const root = mkdtempSync(join(tmpdir(), "onyx-tools-stacked-"))
   const src = join(root, "src")
   const remote = join(root, "remote.git")
   const clone = join(root, "clone")
+  const commitAll = (dir: string, message: string) => {
+    git(dir, "add", "-A")
+    git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", message)
+    return git(dir, "rev-parse", "HEAD")
+  }
   mkdirSync(join(src, "onyx", "endpoints"), { recursive: true })
   git(src, "init", "--quiet", "-b", "main")
   writeFileSync(join(src, "solver.py"), "x = 1\n")
   writeFileSync(join(src, "onyx", "endpoints", "judge.py"), "score = 1\n")
-  git(src, "add", "-A")
-  git(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "remote base")
-  const c0 = git(src, "rev-parse", "HEAD")
+  const c0 = commitAll(src, "remote base")
   git(root, "clone", "--quiet", "--bare", src, remote)
-
   await ensureCloneAsync(remote, clone, "main")
   const pool = new WorktreePool(clone, join(root, "worktrees"), 2)
 
-  // Local fake S3 + API server
-  const blobs = new Map<string, Uint8Array>()
-  const submittedBatches: { jobs: { id: string; props: Record<string, unknown> }[] }[] = []
-  const committedShas: string[] = []
+  type Job = { id: string; props: Record<string, unknown> }
+  const batches: Job[][] = []
+  const paths: string[] = []
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
-      const url = new URL(req.url)
-      if (url.pathname.startsWith("/s3/")) {
-        const sha = url.pathname.slice("/s3/".length)
-        blobs.set(sha, new Uint8Array(await req.arrayBuffer()))
-        return new Response(null, { status: 200 })
-      }
-      const path = url.pathname.replace(/^\/api\/v1/, "")
-      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-      if (path === "/storage/blobs/presign") {
-        const reqBlobs = body.blobs as { sha256: string; size: number }[]
-        return Response.json({
-          bucket: "onyx-cas",
-          blobs: reqBlobs.map((b) => ({
-            sha256: b.sha256,
-            exists: blobs.has(b.sha256),
-            locator: `s3://onyx-cas/${b.sha256}`,
-            upload: {
-              url: `${url.origin}/s3/${b.sha256}`,
-              headers: { "content-length": String(b.size) },
-            },
-          })),
-          expiresAt: "2026-12-12T00:00:00.000Z",
-        })
-      }
-      if (path === "/storage/blobs/commit") {
-        const reqBlobs = body.blobs as { sha256: string }[]
-        for (const b of reqBlobs) committedShas.push(b.sha256)
-        return Response.json({ committed: reqBlobs.map((b) => b.sha256), missing: [] })
-      }
-      if (path === "/jobs") {
-        const batch = body as { jobs: { id: string; props: Record<string, unknown> }[] }
-        submittedBatches.push(batch)
-        return Response.json({ jobs: batch.jobs.map((j) => ({ id: j.id, duplicate: false })) })
-      }
-      return Response.json({})
+      const path = new URL(req.url).pathname.replace(/^\/api\/v1/, "")
+      paths.push(path)
+      if (path !== "/jobs") return Response.json({})
+      const { jobs } = (await req.json()) as { jobs: Job[] }
+      batches.push(jobs)
+      return Response.json({ jobs: jobs.map((j) => ({ id: j.id, duplicate: false })) })
     },
   })
   cleanup.push(() => server.stop(true))
 
-  // Create local CAS commit C1 (NOT pushed to remote)
-  const w1 = await pool.acquire(c0, "research/run/w1")
-  writeFileSync(join(w1.path, "solver.py"), "x = 2\n")
-  const sub1 = await submitCodePatch({
-    onyx: {
-      presignCasBlobs: async (bs) => ({
-        bucket: "onyx-cas",
-        blobs: bs.map((b) => ({
-          sha256: b.sha256,
-          exists: false,
-          locator: `s3://onyx-cas/${b.sha256}`,
-          upload: { url: `${server.url.origin}/s3/${b.sha256}`, headers: {} },
-        })),
-        expiresAt: null,
-      }),
-    },
-    repo: remote,
-    baseCommit: c0,
-    baseBranch: "main",
-    worktree: w1.path,
-    branch: w1.branch,
-    message: "local hop 1",
-  })
-  const c1 = sub1.commit
-  await pool.release(w1.path)
+  // a measurement hypothesis's commit that was never pushed, as onyx 0.4.1 left them in a run
+  const measured = await pool.acquire(c0, "research/run/measured")
+  writeFileSync(join(measured.path, "onyx", "endpoints", "judge.py"), "score = 2\n")
+  const base = commitAll(measured.path, "a new scorer")
+  await pool.release(measured.path)
 
-  // Worker 2 starts stacked on local commit C1
-  const w2 = await pool.acquire(c1, "research/run/w2")
-  writeFileSync(join(w2.path, "solver.py"), "x = 3\n")
-
+  const w = await pool.acquire(base, "research/run/w2")
+  writeFileSync(join(w.path, "solver.py"), "x = 3\n")
   mkdirSync(join(root, "cfg", "onyx"), { recursive: true })
   const cfgPath = join(root, "cfg", "onyx", "research.json")
   writeFileSync(
@@ -398,11 +365,24 @@ test("onyx research experiment on a stacked hypothesis (--base <local_CAS_commit
       ],
     })
   )
-
   const run = new RunDir(join(root, "run"))
   cleanup.push(() => run.close())
   run.write("run-key.json", { url: server.url.origin, token: "k", expiresAt: 0, agentId: "a" })
   run.write("board.json", { tracks: [], hypotheses: [] })
+  const worker = {
+    task: "task-w2",
+    attempt: 1,
+    hypothesis: "01a20000-0000-7000-8000-000000000001",
+    agent: "01a20000-0000-7000-8000-00000000a6e7",
+    session: "s2",
+    worktree: w.path,
+    branch: w.branch,
+    baseCommit: base,
+    phase: "running" as const,
+    pending: [],
+    experiments: [],
+    nudges: 0,
+  }
   run.write("state.json", {
     campaign: "c",
     supervisor: "s",
@@ -410,330 +390,85 @@ test("onyx research experiment on a stacked hypothesis (--base <local_CAS_commit
     varop: { agent: "v", session: null, lastWake: 0, wakes: 0 },
     startedAt: 1,
     deadline: Date.now() + 60_000,
-    workers: {
-      "task-w2": {
-        task: "task-w2",
-        attempt: 1,
-        hypothesis: "01a20000-0000-7000-8000-000000000001",
-        agent: "01a20000-0000-7000-8000-00000000a6e7",
-        session: "s2",
-        worktree: w2.path,
-        branch: w2.branch,
-        baseCommit: c1,
-        originBaseCommit: c0,
-        originBaseRef: "main",
-        phase: "running",
-        pending: [],
-        experiments: [],
-        nudges: 0,
-      },
-    },
+    workers: { "task-w2": worker },
     results: {},
     unseen: [],
   })
-
   process.env.ONYX_RESEARCH_RUN = run.dir
   process.env.ONYX_RESEARCH_CONFIG = cfgPath
-  process.env.ONYX_AGENT = "01a20000-0000-7000-8000-00000000a6e7"
-  process.env.ONYX_TASK = "task-w2"
+  process.env.ONYX_AGENT = worker.agent
+  process.env.ONYX_TASK = worker.task
+  const experiment = (m: string) =>
+    research("experiment", "--endpoint", "bench.sim", "--kind", "measure", "-m", m)
 
-  const res = await research(
-    "experiment",
-    "--endpoint",
-    "bench.sim",
-    "--kind",
-    "measure",
-    "-m",
-    "stacked hop 2"
-  )
-  expect(res.code).toBe(0)
-  expect(submittedBatches).toHaveLength(1)
-  const [runJob, scoreJob] = submittedBatches[0]!.jobs
-  // Run job preserves lineage (`base_commit: c1`) while using remote-reachable `code.base_commit: c0`!
-  expect(runJob!.props.base_commit).toBe(c1)
-  expect(runJob!.props.code).toMatchObject({
-    repo: remote,
-    base_commit: c0,
-    patch_encoding: "gzip",
-    ref: "main",
+  expect((await experiment("stacked on a new scorer")).code).toBe(0)
+  const [ran, scoring] = batches[0]!
+  const head = git(w.path, "rev-parse", "HEAD")
+  expect(ran!.props).toMatchObject({
+    base_commit: base,
+    git_sha: head,
+    git: { url: remote, commit: head, ref: w.branch },
   })
-  // Scoring job MUST use remote-reachable C0 (never local-only C1)!
-  expect(scoreJob!.props.git).toEqual({ url: remote, commit: c0, ref: "main" })
-  expect(scoreJob!.props.code).toBeUndefined()
-  expect(committedShas).toContain((runJob!.props.code as { patch_sha256: string }).patch_sha256)
+  // judged by the scorer it started from, which the same branch has
+  expect(scoring!.props.git).toEqual({ url: remote, commit: base, ref: w.branch })
+  // the remote has the branch, so a site fetches both commits from it
+  const site = join(root, "site")
+  checkout(remote, site, w.branch, base)
+  expect(readFileSync(join(site, "onyx", "endpoints", "judge.py"), "utf8")).toBe("score = 2\n")
+  checkout(remote, site, w.branch, head)
+  expect(readFileSync(join(site, "solver.py"), "utf8")).toBe("x = 3\n")
 
-  // Also test stacking on top of a LOCAL MEASUREMENT hypothesis (C1m modified onyx/endpoints/judge.py)
-  const wMeas = await pool.acquire(c0, "research/run/w-meas")
-  writeFileSync(join(wMeas.path, "onyx", "endpoints", "judge.py"), "score = 2\n")
-  git(wMeas.path, "add", "-A")
-  git(
-    wMeas.path,
-    "-c",
-    "user.name=t",
-    "-c",
-    "user.email=t@t",
-    "commit",
-    "--quiet",
-    "-m",
-    "local meas"
-  )
-  const c1Meas = git(wMeas.path, "rev-parse", "HEAD")
-  await pool.release(wMeas.path)
+  // a measurement hypothesis is judged by its own commit
+  run.upsertWorker({ ...worker, measurement: true })
+  writeFileSync(join(w.path, "onyx", "endpoints", "judge.py"), "score = 3\n")
+  expect((await experiment("another scorer")).code).toBe(0)
+  const own = git(w.path, "rev-parse", "HEAD")
+  expect(batches[1]![1]!.props.git).toEqual({ url: remote, commit: own, ref: w.branch })
 
-  const w3 = await pool.acquire(c1Meas, "research/run/w3")
-  writeFileSync(join(w3.path, "solver.py"), "x = 9\n")
-  run.upsertWorker({
-    task: "task-w3",
-    attempt: 1,
-    hypothesis: "01a20000-0000-7000-8000-000000000002",
-    agent: "01a20000-0000-7000-8000-00000000a6e7",
-    session: "s3",
-    worktree: w3.path,
-    branch: w3.branch,
-    baseCommit: c1Meas,
-    originBaseCommit: c0,
-    originBaseRef: "main",
-    phase: "running",
-    pending: [],
-    experiments: [],
-    nudges: 0,
-  })
-  process.env.ONYX_TASK = "task-w3"
-  const res3 = await research(
-    "experiment",
-    "--endpoint",
-    "bench.sim",
-    "--kind",
-    "measure",
-    "-m",
-    "stacked on meas"
-  )
-  expect(res3.code).toBe(0)
-  const [, scoreJob3] = submittedBatches[1]!.jobs
-  // Scoring job receives a CAS patch from remote C0 -> C1Meas so it runs the updated scorer without unknown_commit!
-  expect(scoreJob3!.props.git).toBeUndefined()
-  expect(scoreJob3!.props.code).toMatchObject({
-    repo: remote,
-    base_commit: c0,
-    patch_encoding: "gzip",
-    ref: "main",
-  })
-
-  await pool.release(w2.path)
-  await pool.release(w3.path)
-  await pool.dispose()
-})
-
-test("stacked experiment detects onyx/research.json changes, forwards spaceId/job to CAS, and fails closed if scorer patch upload fails", async () => {
-  const root = mkdtempSync(join(tmpdir(), "onyx-tools-scorer-failclosed-"))
-  const src = join(root, "src")
-  const remote = join(root, "remote.git")
-  const clone = join(root, "clone")
-  mkdirSync(join(src, "onyx", "endpoints"), { recursive: true })
-  git(src, "init", "--quiet", "-b", "main")
-  writeFileSync(join(src, "solver.py"), "x = 1\n")
-  writeFileSync(join(src, "onyx", "endpoints", "judge.py"), "score = 1\n")
-  const manifestV1 = {
-    name: "scorer-manifest-test",
-    goal: "g",
-    remote,
-    baseBranch: "main",
-    editable: ["solver.py"],
-    measurement: ["onyx/endpoints"],
-    metrics: [{ key: "bench.score", better: "higher" }],
-    endpoints: [
-      { type: "bench.sim", label: "sim", guide: "g.md", run: "true", scorer: "python judge.py v1" },
-    ],
+  // neither the code nor a diff of it went anywhere but the remote
+  for (const j of batches.flat()) {
+    expect(j.props.code).toBeUndefined()
+    expect(j.props.patch_sha256).toBeUndefined()
   }
-  writeFileSync(join(src, "onyx", "research.json"), JSON.stringify(manifestV1))
-  git(src, "add", "-A")
-  git(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "remote base")
-  const c0 = git(src, "rev-parse", "HEAD")
-  git(root, "clone", "--quiet", "--bare", src, remote)
+  expect(paths.filter((p) => p.startsWith("/storage"))).toEqual([])
 
-  await ensureCloneAsync(remote, clone, "main")
-  const pool = new WorktreePool(clone, join(root, "worktrees"), 2)
+  // the config's remote changed: the branch is pushed where the job says to fetch it
+  const moved = join(root, "moved.git")
+  git(root, "clone", "--quiet", "--bare", remote, moved)
+  const cfg = readFileSync(cfgPath, "utf8")
+  writeFileSync(cfgPath, cfg.replace(remote, moved))
+  writeFileSync(join(w.path, "solver.py"), "x = 4\n")
+  expect((await experiment("to the new remote")).code).toBe(0)
+  const there = git(w.path, "rev-parse", "HEAD")
+  expect(batches[2]![0]!.props.git).toEqual({ url: moved, commit: there, ref: w.branch })
+  expect(git(moved, "rev-parse", w.branch)).toBe(there)
+  expect(git(remote, "rev-parse", w.branch)).toBe(own)
 
-  // Local measurement commit C1Cfg changes ONLY onyx/research.json (NOT onyx/endpoints/judge.py)
-  const wCfg = await pool.acquire(c0, "research/run/w-cfg")
-  writeFileSync(
-    join(wCfg.path, "onyx", "research.json"),
-    JSON.stringify({
-      ...manifestV1,
-      endpoints: [
-        {
-          type: "bench.sim",
-          label: "sim",
-          guide: "g.md",
-          run: "true",
-          scorer: "python judge.py v2",
-        },
-      ],
-    })
-  )
-  git(wCfg.path, "add", "-A")
-  git(
-    wCfg.path,
-    "-c",
-    "user.name=t",
-    "-c",
-    "user.email=t@t",
-    "commit",
-    "--quiet",
-    "-m",
-    "update scorer command in research.json"
-  )
-  const c1Cfg = git(wCfg.path, "rev-parse", "HEAD")
-  await pool.release(wCfg.path)
+  // a push that keeps failing is the experiment's failure: no job is sent, and its commit is kept
+  renameSync(moved, join(root, "gone.git"))
+  writeFileSync(join(w.path, "solver.py"), "x = 5\n")
+  const failed = await experiment("can't be pushed")
+  expect(failed.code).toBe(1)
+  expect(failed.out).toContain("couldn't push research/run/w2")
+  expect(batches).toHaveLength(3)
+  const kept = git(w.path, "rev-parse", "HEAD")
 
-  const blobs = new Map<string, Uint8Array>()
-  const submittedBatches: { jobs: { id: string; props: Record<string, unknown> }[] }[] = []
-  const presignBodies: Record<string, unknown>[] = []
-  const commitBodies: Record<string, unknown>[] = []
-  let failSecondPresign = false
-  let presignCount = 0
-
-  const server = Bun.serve({
-    port: 0,
-    async fetch(req) {
-      const url = new URL(req.url)
-      if (url.pathname.startsWith("/s3/")) {
-        const sha = url.pathname.slice("/s3/".length)
-        blobs.set(sha, new Uint8Array(await req.arrayBuffer()))
-        return new Response(null, { status: 200 })
-      }
-      const path = url.pathname.replace(/^\/api\/v1/, "")
-      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-      if (path === "/storage/blobs/presign") {
-        presignCount++
-        presignBodies.push(body)
-        if (failSecondPresign && presignCount >= 2) {
-          return Response.json({ bucket: null, blobs: [], expiresAt: null })
-        }
-        const reqBlobs = body.blobs as { sha256: string; size: number }[]
-        return Response.json({
-          bucket: "onyx-cas",
-          blobs: reqBlobs.map((b) => ({
-            sha256: b.sha256,
-            exists: blobs.has(b.sha256),
-            locator: `s3://onyx-cas/${b.sha256}`,
-            upload: {
-              url: `${url.origin}/s3/${b.sha256}`,
-              headers: { "content-length": String(b.size) },
-            },
-          })),
-          expiresAt: "2026-12-12T00:00:00.000Z",
-        })
-      }
-      if (path === "/storage/blobs/commit") {
-        commitBodies.push(body)
-        const reqBlobs = body.blobs as { sha256: string }[]
-        return Response.json({ committed: reqBlobs.map((b) => b.sha256), missing: [] })
-      }
-      if (path === "/jobs") {
-        const batch = body as { jobs: { id: string; props: Record<string, unknown> }[] }
-        submittedBatches.push(batch)
-        return Response.json({ jobs: batch.jobs.map((j) => ({ id: j.id, duplicate: false })) })
-      }
-      return Response.json({})
-    },
-  })
-  cleanup.push(() => server.stop(true))
-
-  const wStacked = await pool.acquire(c1Cfg, "research/run/w-stacked")
-  writeFileSync(join(wStacked.path, "solver.py"), "x = 77\n")
-
-  const cfgPath = join(src, "onyx", "research.json")
-  const run = new RunDir(join(root, "run"))
-  cleanup.push(() => run.close())
-  const spaceId = "01a20000-0000-7000-8000-0000000059ac"
-  const taskId = "01a20000-0000-7000-8000-000000007a5c"
-  run.write("run-key.json", { url: server.url.origin, token: "k", expiresAt: 0, agentId: "a" })
-  run.write("board.json", { tracks: [], hypotheses: [] })
-  run.write("state.json", {
-    campaign: "01a20000-0000-7000-8000-00000000ca11",
-    spaceId,
-    supervisor: "s",
-    base: { agent: "b", session: "s0" },
-    varop: { agent: "v", session: null, lastWake: 0, wakes: 0 },
-    startedAt: 1,
-    deadline: Date.now() + 60_000,
-    workers: {
-      [taskId]: {
-        task: taskId,
-        attempt: 1,
-        hypothesis: "01a20000-0000-7000-8000-000000000099",
-        agent: "01a20000-0000-7000-8000-00000000a6e7",
-        session: "s-cfg",
-        worktree: wStacked.path,
-        branch: wStacked.branch,
-        baseCommit: c1Cfg,
-        originBaseCommit: c0,
-        originBaseRef: "main",
-        spaceId,
-        phase: "running",
-        pending: [],
-        experiments: [],
-        nudges: 0,
-      },
-    },
-    results: {},
-    unseen: [],
-  })
-
-  process.env.ONYX_RESEARCH_RUN = run.dir
-  process.env.ONYX_RESEARCH_CONFIG = cfgPath
-  process.env.ONYX_AGENT = "01a20000-0000-7000-8000-00000000a6e7"
-  process.env.ONYX_TASK = taskId
-
-  // 1. Because C1Cfg changed onyx/research.json, scoreJob MUST get a CAS patch (not C0 git ref)
-  //    AND presign/commit MUST receive spaceId and job!
-  const okRes = await research(
-    "experiment",
-    "--endpoint",
-    "bench.sim",
-    "--kind",
-    "measure",
-    "-m",
-    "stacked on research.json scorer change"
-  )
-  expect(okRes.code).toBe(0)
-  expect(submittedBatches).toHaveLength(1)
-  const [, scoreJob] = submittedBatches[0]!.jobs
-  expect(scoreJob!.props.git).toBeUndefined()
-  expect(scoreJob!.props.code).toMatchObject({
-    repo: remote,
-    base_commit: c0,
-    patch_encoding: "gzip",
-    ref: "main",
-  })
-  expect(presignBodies).toHaveLength(2)
-  expect(presignBodies[0]!.spaceId).toBe(spaceId)
-  expect(presignBodies[0]!.job).toBe(taskId)
-  expect(presignBodies[1]!.spaceId).toBe(spaceId)
-  expect(presignBodies[1]!.job).toBe(taskId)
-  expect(commitBodies).toHaveLength(2)
-  expect(commitBodies[0]!.spaceId).toBe(spaceId)
-  expect(commitBodies[1]!.spaceId).toBe(spaceId)
-
-  // 2. Fail closed if submitCommitPatch returns null/unavailable: MUST NOT fall back to C0 scorer!
-  presignCount = 0
-  failSecondPresign = true
-  writeFileSync(join(wStacked.path, "solver.py"), "x = 88\n")
-  const failRes = await research(
-    "experiment",
-    "--endpoint",
-    "bench.sim",
-    "--kind",
-    "measure",
-    "-m",
-    "must fail closed"
-  )
-  expect(failRes.code).toBe(1)
-  expect(failRes.out).toContain("scorer")
-  // No second job batch was submitted!
-  expect(submittedBatches).toHaveLength(1)
-
-  await pool.release(wStacked.path)
+  await pool.release(w.path)
   await pool.dispose()
+  expect(git(clone, "rev-parse", w.branch)).toBe(kept)
+}, 30_000)
+
+test("ask finds an insight's author, which the app names as {id, name}", async () => {
+  const { run, calls } = fakeRun(
+    (_m, path) =>
+      path === "/entities/insight-1"
+        ? { id: "insight-1", type: "note", createdBy: { id: "author-1", name: "worker 1" } }
+        : Response.json({ error: { code: "not_found", message: "stop here" } }, { status: 404 }),
+    { tracks: [], hypotheses: [] }
+  )
+  run.writeGhost("author-1", "what it learned")
+  const { out } = await research("ask", "insight-1", "why?")
+  // past its state, to its name for the prompt
+  expect(out).not.toContain("left no state")
+  expect(calls.map((c) => c.path)).toEqual(["/entities/insight-1", "/entities/author-1"])
 })

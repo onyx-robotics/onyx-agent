@@ -75,12 +75,6 @@ export interface WorkerState {
   worktree: string
   branch: string
   baseCommit: string
-  /** verified remote-reachable ancestor of `baseCommit` (diff base for CAS `props.code`) */
-  originBaseCommit?: string
-  /** remote branch ref from which `originBaseCommit` is reachable (e.g. `main`) */
-  originBaseRef?: string
-  /** optional space ID for scoping CAS patch uploads */
-  spaceId?: string
   /**
    * running: a turn of its session runs in a slot; waiting: on experiments, holding no slot;
    * queued: its experiments have ended and its next turn is a job in line for a slot; done: reported
@@ -150,8 +144,6 @@ export function recordJobs(results: Record<string, ExperimentResult>): string[] 
 
 export interface RunState {
   campaign: string
-  /** optional space ID of the campaign (for space-scoped CAS patch uploads) */
-  spaceId?: string
   /** the supervisor's own agent (its API key's) */
   supervisor: string
   /** cli: the coding agent its session is of (unset: claude, from before a run could choose) */
@@ -349,8 +341,14 @@ export class RunDir {
 export function runFromEnv(): RunDir {
   const dir = process.env.ONYX_RESEARCH_RUN
   if (!dir) throw new Error("ONYX_RESEARCH_RUN isn't set: this command runs inside a research run")
+  // opening a run's folder makes it: one that isn't there is a mistake, not a new run
+  if (!runExists(dir)) throw new Error(`ONYX_RESEARCH_RUN: there's no research run in ${dir}`)
   return new RunDir(dir)
 }
+
+/** Whether a run was set up in this folder (its store, or an older run's files). */
+export const runExists = (dir: string) =>
+  existsSync(join(dir, "state.db")) || existsSync(join(dir, "state.json"))
 
 /**
  * The base agent's session, to fork the run's agents from: there once setup has run, and of the

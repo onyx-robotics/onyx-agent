@@ -48,7 +48,7 @@ const EVERYWHERE = new Set(["setup", "status", "login", "logout", "whoami", "org
 /**
  * What a research machine has of `onyx site`: its own site, which a run with an endpoint the
  * machine runs brings up by itself (research/site.ts), seen, started and stopped. Making the
- * machine a site for others, and running one (init, enrol, units, drivers, keys), is a site's.
+ * machine a site for others, and running one (init, enroll, units, drivers, keys), is a site's.
  */
 const OWN_SITE = new Set(["up", "down", "status", "help", "--help", "-h", "--version"])
 

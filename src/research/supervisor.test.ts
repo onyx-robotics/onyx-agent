@@ -1014,3 +1014,81 @@ test("a worker resumes once with both experiments even if the turn acknowledgeme
     reopened.close()
   }
 })
+
+test("a run started again with more minutes carries on the turns it held", async () => {
+  const prompts: string[] = []
+  const { sup, run, cfg, onyx } = runWithExperimentsOut()
+  try {
+    run.write("workers/w1/pending.json", [])
+    run.upsertWorker({
+      ...run.getWorker("w1")!,
+      phase: "running",
+      turnJob: "turn-2",
+      session: "its session",
+    })
+    sup["hold"]("turn-1", { attempt: 1, unit: "workers", worker: "w1" })
+    sup["end"]("turn-1", "succeeded")
+    sup["hold"]("turn-2", { attempt: 1, unit: "workers", worker: "w1" })
+    const again = new Supervisor(cfg, run, {
+      onyx,
+      minutes: 5,
+      runAgent: async (a) => {
+        prompts.push(a.prompt)
+        return { ok: false, aborted: true, text: "", session: null, denied: [] }
+      },
+    })
+    again["clock"]()
+    // another stop, before anything is resumed: still held
+    expect(Object.keys(run.state().held!)).toEqual(["turn-1", "turn-2"])
+    expect(run.state().deadline).toBeGreaterThan(Date.now())
+    await again["resume"]()
+    await Promise.all(again["inflight"])
+    // its first sync says it holds both, the ended one with its report
+    expect(again["heldList"]().map((h) => h.id)).toEqual(["turn-1", "turn-2"])
+    expect(again["outbox"].map((r) => r.id)).toEqual(["turn-1"])
+    expect(prompts).toEqual([expect.stringContaining("Carry on where you left off")])
+    expect(run.getWorker("w1")!.phase).toBe("running")
+  } finally {
+    run.close()
+  }
+})
+
+test("a worker mid-turn in a job the run no longer holds ends when the run starts again", async () => {
+  const { run, cfg, onyx } = runWithExperimentsOut()
+  try {
+    const w1 = run.getWorker("w1")!
+    run.upsertWorker({ ...w1, task: "lost", phase: "running", turnJob: "gone" })
+    run.upsertWorker({ ...w1, task: "finished", phase: "running", turnJob: "gone too" })
+    run.markWorkerFinished("finished", "its state")
+    run.saveMeta({ held: {} })
+    const again = new Supervisor(cfg, run, { onyx })
+    await again["resume"]()
+    expect(run.getWorker("lost")).toMatchObject({ phase: "done", ended: { outcome: "failed" } })
+    expect(run.getWorker("finished")).toMatchObject({
+      phase: "done",
+      ended: { outcome: "succeeded" },
+    })
+    expect([...run.state().unseen].sort()).toEqual(["finished", "lost"])
+    // one waiting on its experiments holds no job, and goes on waiting
+    expect(run.getWorker("w1")!.phase).toBe("waiting")
+  } finally {
+    run.close()
+  }
+})
+
+test("a run proposes for the minutes it's started with, else the config's", () => {
+  for (const [minutes, want] of [
+    [5, 5],
+    [undefined, 30],
+  ] as const) {
+    const { run, cfg, onyx } = runWithExperimentsOut()
+    try {
+      run.saveMeta({ startedAt: 0, deadline: 0 })
+      new Supervisor(cfg, run, { onyx, minutes })["clock"]()
+      const s = run.state()
+      expect((s.deadline - s.startedAt) / 60_000).toBeCloseTo(want, 1)
+    } finally {
+      run.close()
+    }
+  }
+})

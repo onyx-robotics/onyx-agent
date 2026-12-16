@@ -1,7 +1,7 @@
 /** `onyx site`: onyx-site through the onyx command (site.ts). */
 import { expect, test } from "bun:test"
 import { readConfig } from "../config"
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -26,12 +26,22 @@ async function onyx(args: string[], env: Record<string, string>) {
 }
 
 /** A folder with an onyx-site that says what it was given. */
-function fakeSite(): string {
+function fakeSite(version = "0.1.3"): string {
   const bin = mkdtempSync(join(tmpdir(), "onyx-site-bin-"))
   const file = join(bin, "onyx-site")
   writeFileSync(
     file,
-    '#!/bin/sh\n[ "$1" = --version ] && { echo "onyx-site 0"; exit 0; }\necho "args: $*"\necho "prog: $ONYX_SITE_PROG"\necho "server: $ONYX_SITE_SERVER"\nexit 3\n'
+    `#!/bin/sh
+if [ "$1" = --version ]; then
+  [ -z "$ONYX_TOKEN" ] || exit 1
+  echo "onyx-site ${version}"
+  exit 0
+fi
+echo "args: $*"
+echo "prog: $ONYX_SITE_PROG"
+echo "server: $ONYX_SITE_SERVER"
+exit 3
+`
   )
   chmodSync(file, 0o755)
   return bin
@@ -47,7 +57,7 @@ test("every argument goes to onyx-site, its flags too, with the name it's called
   })
   expect(r.out).toContain("args: up --name Bench --json")
   expect(r.out).toContain("prog: onyx site")
-  // a new site enrols with the app this person uses
+  // a new site enrolls with the app this person uses
   expect(r.out).toContain("server: http://localhost:3000")
   expect(r.code).toBe(3)
 })
@@ -56,6 +66,7 @@ test.each([
   ["research", ["up"], "up --personal"],
   ["all", ["up", "--shared", "--name", "Rig"], "up --name Rig"],
   ["research", ["status"], "status"],
+  ["site", ["enroll", "--server", "https://example.org"], "enroll --server https://example.org"],
 ] as const)("site role %s forwards %s", async (role, args, forwarded) => {
   const config = join(mkdtempSync(join(tmpdir(), "onyx-cfg-")), "config.json")
   writeFileSync(config, JSON.stringify({ current: null, profiles: {}, role }))
@@ -64,6 +75,18 @@ test.each([
     ONYX_CONFIG: config,
   })
   expect(r.out).toContain(`args: ${forwarded}\n`)
+})
+
+test("enroll works with a previous runner without rewriting other arguments", async () => {
+  const env = {
+    PATH: `${fakeSite("0.1.2")}:/usr/bin:/bin`,
+    ONYX_CONFIG: join(mkdtempSync(join(tmpdir(), "onyx-cfg-")), "config.json"),
+    ONYX_TOKEN: "personal-token",
+  }
+  const result = await onyx(["site", "--site", "enroll", "enroll", "--help"], env)
+  expect(result.out).toContain("args: --site enroll enrol --help\n")
+  const driver = await onyx(["site", "driver", "try", "enroll"], env)
+  expect(driver.out).toContain("args: driver try enroll\n")
 })
 
 test("a research machine refuses a shared site before invoking the executable", async () => {
@@ -84,6 +107,20 @@ test("without onyx-site or uv to install it with, it says how to get it", async 
   const r = await onyx(["site", "up"], { PATH: empty, ONYX_CONFIG: config })
   expect(r.code).not.toBe(0)
   expect(r.err).toContain("uv tool install onyx-site")
+})
+
+test("without onyx-site, --help on any of its commands is onyx site's own, and installs nothing", async () => {
+  const config = join(mkdtempSync(join(tmpdir(), "onyx-cfg-")), "config.json")
+  const bin = mkdtempSync(join(tmpdir(), "onyx-uv-"))
+  const called = join(bin, "called")
+  writeFileSync(join(bin, "uv"), `#!/bin/sh\necho "$*" >> "${called}"\nexit 1\n`)
+  chmodSync(join(bin, "uv"), 0o755)
+  for (const args of [["-h"], ["up", "--help"], ["up", "-h"], ["driver", "new", "--help"]]) {
+    const r = await onyx(["site", ...args], { PATH: `${bin}:/usr/bin:/bin`, ONYX_CONFIG: config })
+    expect(r.code).toBe(0)
+    expect(r.out).toStartWith("onyx site up ")
+  }
+  expect(existsSync(called)).toBe(false)
 })
 
 test("onyx setup --role site remembers it, and asks nothing of research's", async () => {

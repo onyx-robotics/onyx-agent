@@ -4,8 +4,9 @@
  *   onyx research vocabulary <config>               # its endpoint types and metrics, in the org
  *   onyx research setup <repo>/onyx/research.json   # the base agent studies the repository
  *   onyx research run <repo>/onyx/research.json     # the var-op, workers and endpoints, until done
- *     [--minutes n]                                  # run again: resumes it, n minutes more
+ *     [--minutes n]                                  # propose for n minutes; run again: resumes it
  *   onyx research steer <config> "<message>"        # tell the var-op something
+ *   onyx research board <config>                    # its tracks, hypotheses and results
  *   onyx research plot <config>                     # the run's plot in the app
  *   onyx research limit <config> [<endpoint> <s>]   # the run's time limit per experiment
  *   onyx research greedy <config> [--minutes n]    # the greedy baseline, to compare a run with
@@ -16,17 +17,27 @@
  */
 import { runGate } from "./gate"
 import { runGreedy } from "./greedy"
-import { declare, limit, plot, runResearch, setup, steer } from "./supervisor"
+import { boardOf, declare, limit, plot, runResearch, setup, steer } from "./supervisor"
 import { rescore } from "./rescore"
 import { sample, score } from "./sample"
 import { runTool } from "./tools"
-import { RESEARCH_USAGE } from "./usage"
+import { commandUsage, RESEARCH_COMMANDS, RESEARCH_USAGE } from "./usage"
 
 export { RESEARCH_USAGE } from "./usage"
 
 /** The research commands, over these arguments (after `research`): the exit code. */
 export async function research(args: string[]): Promise<number> {
   const [cmd, ...rest] = args
+  // `<command> --help` is a request for its usage, never a config of that name
+  const flags = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest
+  if (
+    cmd &&
+    Object.hasOwn(RESEARCH_COMMANDS, cmd) &&
+    (flags.includes("--help") || flags.includes("-h"))
+  ) {
+    console.log(commandUsage(cmd))
+    return 0
+  }
   switch (cmd) {
     case "vocabulary":
       if (!rest[0]) break
@@ -38,7 +49,7 @@ export async function research(args: string[]): Promise<number> {
       return 0
     case "run": {
       if (!rest[0]) break
-      // run again, it resumes the run; --minutes gives it that much more time to propose
+      // run again, it resumes the run; --minutes: how long it proposes from now
       const i = rest.indexOf("--minutes")
       const minutes = i > 0 ? Number(rest[i + 1]) : undefined
       if (
@@ -49,6 +60,12 @@ export async function research(args: string[]): Promise<number> {
       await runResearch(rest[0], { minutes })
       return 0
     }
+    case "board":
+      // the var-op's, of the run it's in; with a config, a person's, of that config's run
+      if (process.env.ONYX_AGENT) return runTool("board", rest)
+      if (!rest[0]) break
+      console.log(boardOf(rest[0]))
+      return 0
     case "plot":
       if (!rest[0]) break
       console.log(await plot(rest[0]))

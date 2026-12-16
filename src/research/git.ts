@@ -1,53 +1,13 @@
 /**
- * Git worktrees, serialized repo-level async git operations, warm worktree pool recycling, and
- * two-phase content-addressed (CAS) code patch submission.
+ * Git worktrees, serialized repo-level async git operations and warm worktree pool recycling.
  *
- * By default experiments submit a deterministic gzipped unified diff (`git diff --binary
- * --full-index <remoteBase> HEAD`, with RFC 1952 MTIME/OS header bytes normalized before hashing)
- * uploaded once by SHA-256 via `POST /api/v1/storage/blobs/presign` + S3 PUT (with retry) +
- * `POST /api/v1/storage/blobs/commit` (`props.code`), avoiding permanent `origin/research/...`
- * branch pushes and GitHub secondary rate limits. When org storage is disabled (`bucket === null`)
- * or an older server lacks `/storage/blobs/presign` (HTTP 404/405/501), submission falls back
- * cleanly to `commitAndPush`.
+ * Code moves by git alone: a worker commits in its own worktree and pushes its branch to the
+ * project's remote, and the site fetches the commit from there. No code, whole or as a diff, goes
+ * to Onyx or to the org's storage: that holds what experiments leave, and what's said about them.
  */
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
-
-import { gzipSync } from "fflate"
-
-import { OnyxApiError, type OnyxClient } from "../sdk"
-
-export interface CodePatchRef {
-  repo: string
-  base_commit: string
-  patch_sha256?: string
-  patch_encoding?: "gzip" | "zstd" | "plain"
-  ref?: string
-}
-
-export interface BuiltCodePatch {
-  diffBytes: Uint8Array
-  compressed: Uint8Array
-  sha256: string
-  encoding: "gzip"
-  empty: boolean
-}
-
-export interface SubmittedCode {
-  mode: "cas" | "git"
-  commit: string
-  code?: CodePatchRef
-  uploaded?: boolean
-  patchSha256?: string
-  fallbackReason?: string
-}
-
-export interface RemoteBaseResolution {
-  commit: string
-  ref?: string
-  reachable: boolean
-}
 
 export interface WorktreeLease {
   path: string
@@ -101,23 +61,6 @@ export async function gitAsync(cwd: string, ...args: string[]): Promise<string> 
   ])
   if (exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${stderr.trim() || stdout.trim()}`)
   return stdout.trim()
-}
-
-/** Non-blocking git invocation returning raw stdout bytes (safe for binary diffs). */
-async function gitBytesAsync(cwd: string, ...args: string[]): Promise<Uint8Array> {
-  const proc = Bun.spawn(["git", ...args], {
-    cwd,
-    env: process.env,
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const [buf, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).arrayBuffer(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
-  if (exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${stderr.trim()}`)
-  return new Uint8Array(buf)
 }
 
 async function gitExitAsync(cwd: string, ...args: string[]): Promise<number> {
@@ -200,6 +143,15 @@ async function hasCommitAsync(dir: string, ref: string): Promise<boolean> {
 }
 
 /**
+ * Point the clone at the config's remote when that has changed since it was made (https to ssh,
+ * say): branches are pushed to the clone's `origin`, and jobs tell sites to fetch from the config's.
+ */
+async function followRemoteAsync(dir: string, remote: string) {
+  const url = await gitAsync(dir, "config", "--get", "remote.origin.url").catch(() => "")
+  if (url !== remote) await gitAsync(dir, "remote", "set-url", "origin", remote)
+}
+
+/**
  * A clone of the remote the supervisor makes worktrees from, its files at `base` (the run's
  * baseBranch): the base agent and the var-op read them, so not the remote's default branch.
  */
@@ -209,8 +161,10 @@ export function ensureClone(remote: string, dir: string, base: string) {
       stdout: "pipe",
       stderr: "pipe",
     })
-    if (p.exitCode !== 0) throw new Error(`git clone ${remote}: ${p.stderr.toString()}`)
-  }
+    if (p.exitCode !== 0)
+      throw new Error(`git clone ${shownRemote(remote)}: ${p.stderr.toString()}`)
+  } else if (git(dir, "config", "--default", "", "--get", "remote.origin.url") !== remote)
+    git(dir, "remote", "set-url", "origin", remote) // followRemoteAsync
   fetchNarrowSync(dir, base)
   const commit = resolveCommit(dir, base)
   // detached, so a worktree can still take the branch; forced, since no one edits this checkout
@@ -234,8 +188,8 @@ export async function ensureCloneAsync(
         stderr: "pipe",
       })
       const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited])
-      if (exitCode !== 0) throw new Error(`git clone ${remote}: ${stderr}`)
-    }
+      if (exitCode !== 0) throw new Error(`git clone ${shownRemote(remote)}: ${stderr}`)
+    } else await followRemoteAsync(dir, remote)
     await fetchNarrowAsync(dir, base, baseCommitHint)
     const commit = await resolveCommitAsync(dir, base)
     if ((await headOfAsync(dir)) !== commit) {
@@ -293,68 +247,6 @@ export async function resolveCommitAsync(repo: string, ref: string): Promise<str
     }
   }
   throw new Error(`no commit ${ref}`)
-}
-
-/**
- * Resolve a verified remote-reachable ancestor commit for `commit` on `origin` so CAS `props.code`
- * and `scoringJob` never reference an unpushed local CAS commit (`unknown_commit` on `site-runner`).
- *
- * - If `commit` is already an ancestor of `origin/<baseBranch>`, returns `{ commit, ref: baseBranch, reachable: true }`.
- * - Else if `commit` is reachable from any `origin/*` remote-tracking branch, returns that ref.
- * - Else computes `git merge-base <commit> origin/<baseBranch>` (the common remote ancestor).
- * - If no remote ancestor exists, returns `{ commit, ref: baseBranch, reachable: false }`.
- */
-export async function resolveRemoteBaseAsync(
-  cwd: string,
-  commit: string,
-  baseBranch?: string
-): Promise<RemoteBaseResolution> {
-  const fullCommit = await gitAsync(cwd, "rev-parse", "--verify", `${commit}^{commit}`).catch(
-    () => commit
-  )
-  const baseRef = baseBranch ? `refs/remotes/origin/${baseBranch}` : undefined
-  if (baseRef) {
-    const onBase =
-      (await gitExitAsync(cwd, "merge-base", "--is-ancestor", fullCommit, baseRef)) === 0
-    if (onBase) return { commit: fullCommit, ref: baseBranch, reachable: true }
-  }
-
-  // Check if the commit is reachable from any other remote-tracking branch on `origin`
-  const containing = await gitAsync(
-    cwd,
-    "for-each-ref",
-    "--contains",
-    fullCommit,
-    "--format=%(refname:short)",
-    "refs/remotes/origin"
-  ).catch(() => "")
-  const remoteBranch = containing
-    .split("\n")
-    .map((s) => s.trim())
-    .find((r) => r && r !== "origin/HEAD" && r.startsWith("origin/"))
-  if (remoteBranch) {
-    return {
-      commit: fullCommit,
-      ref: remoteBranch.slice("origin/".length),
-      reachable: true,
-    }
-  }
-
-  // Local-only commit (e.g. stacked hypothesis `--base <prior_CAS_commit>`): walk back to the
-  // nearest remote-reachable ancestor on `origin/<baseBranch>` (or `origin/HEAD`).
-  for (const target of [baseRef, "refs/remotes/origin/HEAD"]) {
-    if (!target) continue
-    const ancestor = await gitAsync(cwd, "merge-base", fullCommit, target).catch(() => "")
-    if (ancestor && HEX_SHA.test(ancestor)) {
-      return {
-        commit: ancestor,
-        ref: target === baseRef ? baseBranch : undefined,
-        reachable: true,
-      }
-    }
-  }
-
-  return { commit: fullCommit, ref: baseBranch, reachable: false }
 }
 
 /** A new worktree on a new branch at `base`. */
@@ -490,8 +382,15 @@ export class WorktreePool {
     )
   }
 
+  /** Delete a finished worker's local branch, unless it has commits the remote doesn't: a push
+   * that kept failing left them nowhere else. */
   private async pruneResearchBranch(branch: string | null): Promise<void> {
     if (!branch || !branch.startsWith("research/")) return
+    const unpushed = await gitAsync(
+      this.repo,
+      ...["rev-list", "-n1", `refs/heads/${branch}`, "--not", "--remotes=origin"]
+    ).catch(() => "")
+    if (unpushed) return
     for (const activeBranch of this.leaseBranches.values()) {
       if (activeBranch === branch) return
     }
@@ -647,7 +546,7 @@ export class WorktreePool {
 }
 
 /** Commit everything in the worktree locally (if anything changed) without pushing; returns HEAD. */
-export async function commitLocal(worktree: string, message: string): Promise<string> {
+async function commitLocal(worktree: string, message: string): Promise<string> {
   await gitAsync(worktree, "add", "-A")
   const dirty = (await gitExitAsync(worktree, "diff", "--cached", "--quiet")) !== 0
   if (dirty) {
@@ -666,369 +565,103 @@ export async function commitLocal(worktree: string, message: string): Promise<st
   return gitAsync(worktree, "rev-parse", "HEAD")
 }
 
-/** Commit everything in the worktree (if anything changed) and push its branch; the commit. */
-export function commitAndPush(worktree: string, branch: string, message: string): string {
-  git(worktree, "add", "-A")
-  const dirty =
-    Bun.spawnSync(["git", "diff", "--cached", "--quiet"], { cwd: worktree }).exitCode !== 0
-  if (dirty)
-    git(
-      worktree,
-      "-c",
-      "user.name=onyx-research",
-      "-c",
-      "user.email=research@onyx.local",
-      "commit",
-      "--quiet",
-      "-m",
-      message
-    )
-  git(worktree, "push", "--quiet", "--force", "origin", `HEAD:refs/heads/${branch}`)
-  return git(worktree, "rev-parse", "HEAD")
+/**
+ * How long a push may take, tries and waits together, and the waits between tries. Under the two
+ * minutes a coding agent's shell gives a command by default, so a worker reads why it failed.
+ */
+const PUSH_LIMIT_MS = 90_000
+const PUSH_WAITS_MS = [2_000, 8_000]
+
+/** Git fails with why instead of asking for a login: no one is there to answer a run's git. */
+export const NO_PROMPT = { GIT_TERMINAL_PROMPT: "0" }
+
+/** A remote as messages show it: without the user and token an https URL can have. */
+export function shownRemote(remote: string): string {
+  return remote.replace(/^(https?:\/\/)[^/]*@/i, "$1")
 }
 
+export interface PushOptions {
+  limitMs?: number
+  waitsMs?: number[]
+}
+
+/**
+ * Push `commit` to `branch` on `remote`. Every experiment needs its push, so one that fails is
+ * tried again: a network that drops for a moment, or the remote's rate limit, isn't the
+ * experiment's failure. One that hangs is stopped when the limit is up.
+ */
+export async function pushAsync(
+  worktree: string,
+  remote: string,
+  commit: string,
+  branch: string,
+  opts: PushOptions = {}
+): Promise<void> {
+  const { limitMs = PUSH_LIMIT_MS, waitsMs = PUSH_WAITS_MS } = opts
+  const until = Date.now() + limitMs
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await followRemoteAsync(worktree, remote)
+      return await pushOnce(worktree, `${commit}:refs/heads/${branch}`, until - Date.now())
+    } catch (e) {
+      const wait = waitsMs[attempt]
+      if (wait === undefined || Date.now() + wait >= until) {
+        const why = (e as Error).message.replaceAll(remote, shownRemote(remote))
+        throw new Error(
+          `couldn't push ${branch} to ${shownRemote(remote)}: ${why}. The commit ${commit.slice(0, 10)} is kept on that branch in this machine's clone`
+        )
+      }
+      await Bun.sleep(wait)
+    }
+  }
+}
+
+async function pushOnce(worktree: string, refspec: string, timeoutMs: number): Promise<void> {
+  const proc = Bun.spawn(["git", "push", "--quiet", "--force", "origin", refspec], {
+    cwd: worktree,
+    env: { ...process.env, ...NO_PROMPT },
+    stdout: "ignore",
+    stderr: "pipe",
+  })
+  const reader = proc.stderr.getReader()
+  let said = ""
+  const read = (async () => {
+    const decoder = new TextDecoder()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return
+      said += decoder.decode(value, { stream: true })
+    }
+  })().catch(() => undefined)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((r) => {
+    timer = setTimeout(() => r(null), timeoutMs)
+  })
+  // git's own exit says how it went: what it started (ssh, a hook's background process) can
+  // outlive it with the pipe open, so the rest of what it said is waited for only briefly
+  const exitCode = await Promise.race([proc.exited, late])
+  clearTimeout(timer)
+  if (exitCode === null) proc.kill()
+  else if (exitCode !== 0) await Promise.race([read, Bun.sleep(1_000)])
+  await reader.cancel().catch(() => undefined)
+  if (exitCode === 0) return
+  const words = said.trim()
+  if (exitCode === null)
+    throw new Error(`no answer in ${Math.round(timeoutMs / 1000)} s${words ? ` (${words})` : ""}`)
+  throw new Error(words || `git push exited ${exitCode}`)
+}
+
+/** Commit everything in the worktree (if anything changed) and push its branch; the commit. */
 export async function commitAndPushAsync(
   worktree: string,
+  remote: string,
   branch: string,
-  message: string
+  message: string,
+  opts?: PushOptions
 ): Promise<string> {
   const commit = await commitLocal(worktree, message)
-  await gitAsync(worktree, "push", "--quiet", "--force", "origin", `HEAD:refs/heads/${branch}`)
+  await pushAsync(worktree, remote, commit, branch, opts)
   return commit
-}
-
-/**
- * Compress bytes deterministically using pure-JS `fflate` (`level: 6`, `mtime: 0`) and normalize
- * RFC 1952 header fields (`MTIME` bytes 4..7 = 0, `OS` byte 9 = 255 / unknown) BEFORE computing
- * SHA-256 and uploading. Produces 100% bit-for-bit identical deflate output and SHA-256 digests
- * across Bun, Node, and OSes while preserving full compatibility with S3 `x-amz-checksum-sha256`
- * and `site-runner`'s gzip decompression.
- */
-export function deterministicGzip(data: Uint8Array): Uint8Array {
-  const compressed = gzipSync(data, { level: 6, mtime: 0 })
-  if (compressed.byteLength >= 10 && compressed[0] === 0x1f && compressed[1] === 0x8b) {
-    compressed[4] = 0
-    compressed[5] = 0
-    compressed[6] = 0
-    compressed[7] = 0
-    compressed[9] = 0xff
-  }
-  return compressed
-}
-
-/**
- * Compute a deterministic gzipped unified binary diff against `baseCommit` and its SHA-256 digest
- * over the normalized compressed body bytes (matching S3 `ChecksumSHA256` and `onyx-site`'s
- * `Fetcher._apply_cached_patch_sync`).
- *
- * Isolates `git diff` from user `~/.gitconfig` / `GIT_CONFIG_PARAMETERS` (`diff.noprefix`,
- * `diff.mnemonicPrefix`, `diff.external`) so `git apply` on `site-runner` always receives standard
- * `a/` `b/` unified diffs.
- */
-export async function buildCodePatch(
-  worktree: string,
-  baseCommit: string,
-  targetRef = "HEAD"
-): Promise<BuiltCodePatch> {
-  const diffBytes = await gitBytesAsync(
-    worktree,
-    "-c",
-    "diff.noprefix=false",
-    "-c",
-    "diff.mnemonicPrefix=false",
-    "-c",
-    "diff.external=",
-    "diff",
-    "--no-ext-diff",
-    "--binary",
-    "--full-index",
-    baseCommit,
-    targetRef
-  )
-  const compressed = deterministicGzip(diffBytes)
-  const sha256 = createHash("sha256").update(compressed).digest("hex")
-  return {
-    diffBytes,
-    compressed,
-    sha256,
-    encoding: "gzip",
-    empty: diffBytes.byteLength === 0,
-  }
-}
-
-const DEFAULT_PUT_MAX_ATTEMPTS = 3
-const DEFAULT_PUT_BASE_DELAY_MS = 250
-
-function isRetryablePutStatus(status: number): boolean {
-  return status === 408 || status === 429 || (status >= 500 && status <= 599)
-}
-
-async function putCasBlobWithRetry(
-  url: string,
-  headers: Record<string, string>,
-  body: Uint8Array,
-  opts: {
-    fetch?: typeof fetch
-    maxAttempts?: number
-    sleep?: (ms: number) => Promise<unknown>
-  }
-): Promise<void> {
-  const putFetch = opts.fetch ?? fetch
-  const maxAttempts = Math.max(1, opts.maxAttempts ?? DEFAULT_PUT_MAX_ATTEMPTS)
-  const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
-
-  // Pass upload headers verbatim (preserving signed `x-amz-checksum-sha256` and `content-length` /
-  // `Content-Length` whenever provided by the server).
-  const reqHeaders: Record<string, string> = { ...headers }
-
-  let lastError: Error | null = null
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    let retryable = false
-    try {
-      const res = await putFetch(url, {
-        method: "PUT",
-        headers: reqHeaders,
-        body: body as Uint8Array<ArrayBuffer>,
-      })
-      if (res.ok) return
-      lastError = new Error(`CAS code patch upload failed (HTTP ${res.status})`)
-      retryable = isRetryablePutStatus(res.status)
-    } catch (err) {
-      lastError =
-        err instanceof Error ? err : new Error(`CAS code patch upload failed: ${String(err)}`)
-      retryable = true
-    }
-    if (!retryable || attempt >= maxAttempts) throw lastError
-    await sleep(DEFAULT_PUT_BASE_DELAY_MS * 2 ** (attempt - 1))
-  }
-}
-
-interface UploadPatchResult {
-  ok: true
-  code: CodePatchRef
-  uploaded: boolean
-  patchSha256?: string
-}
-
-interface UploadPatchUnavailable {
-  ok: false
-  reason: string
-}
-
-async function uploadBuiltPatch(opts: {
-  onyx: Partial<Pick<OnyxClient, "presignCasBlobs" | "commitCasBlobs">>
-  repo: string
-  baseCommit: string
-  baseBranch?: string
-  patch: BuiltCodePatch
-  spaceId?: string
-  job?: string
-  fetch?: typeof fetch
-  putMaxAttempts?: number
-  sleep?: (ms: number) => Promise<unknown>
-}): Promise<UploadPatchResult | UploadPatchUnavailable> {
-  if (typeof opts.onyx.presignCasBlobs !== "function") {
-    return { ok: false, reason: "client does not support CAS blob presign" }
-  }
-
-  const casOpts =
-    opts.spaceId || opts.job
-      ? {
-          ...(opts.spaceId ? { spaceId: opts.spaceId } : {}),
-          ...(opts.job ? { job: opts.job } : {}),
-        }
-      : undefined
-  const patchBlob = {
-    sha256: opts.patch.sha256,
-    size: opts.patch.compressed.byteLength,
-    kind: "patch" as const,
-  }
-
-  let presigned: Awaited<ReturnType<OnyxClient["presignCasBlobs"]>>
-  try {
-    presigned = casOpts
-      ? await opts.onyx.presignCasBlobs([patchBlob], casOpts)
-      : await opts.onyx.presignCasBlobs([patchBlob])
-  } catch (err) {
-    if (
-      err instanceof OnyxApiError &&
-      (err.status === 404 || err.status === 405 || err.status === 501)
-    ) {
-      return { ok: false, reason: `CAS blob presign unavailable (HTTP ${err.status})` }
-    }
-    throw err
-  }
-
-  if (presigned.bucket === null) {
-    return { ok: false, reason: "org storage disabled" }
-  }
-
-  // Only emit `props.code` on empty diffs AFTER confirming CAS storage is available!
-  if (opts.patch.empty) {
-    return {
-      ok: true,
-      code: {
-        repo: opts.repo,
-        base_commit: opts.baseCommit,
-        ...(opts.baseBranch ? { ref: opts.baseBranch } : {}),
-      },
-      uploaded: false,
-    }
-  }
-
-  const item = presigned.blobs.find((b) => b.sha256 === opts.patch.sha256)
-  if (!item) {
-    return { ok: false, reason: "presign response missing patch entry" }
-  }
-
-  if (!item.exists) {
-    if (!item.upload?.url) return { ok: false, reason: "presign response missing upload URL" }
-    await putCasBlobWithRetry(item.upload.url, item.upload.headers, opts.patch.compressed, {
-      fetch: opts.fetch,
-      maxAttempts: opts.putMaxAttempts,
-      sleep: opts.sleep,
-    })
-    if (typeof opts.onyx.commitCasBlobs === "function") {
-      try {
-        const committed = casOpts
-          ? await opts.onyx.commitCasBlobs([patchBlob], casOpts)
-          : await opts.onyx.commitCasBlobs([patchBlob])
-        if (committed.missing.includes(opts.patch.sha256)) {
-          throw new Error(
-            `CAS code patch commit verification failed: blob ${opts.patch.sha256} missing in storage`
-          )
-        }
-      } catch (err) {
-        if (
-          err instanceof OnyxApiError &&
-          (err.status === 404 || err.status === 405 || err.status === 501)
-        ) {
-          // Older server lacking two-phase `/storage/blobs/commit`: PUT itself succeeded
-        } else {
-          throw err
-        }
-      }
-    }
-  }
-
-  return {
-    ok: true,
-    code: {
-      repo: opts.repo,
-      base_commit: opts.baseCommit,
-      patch_sha256: opts.patch.sha256,
-      patch_encoding: opts.patch.encoding,
-      ...(opts.baseBranch ? { ref: opts.baseBranch } : {}),
-    },
-    uploaded: !item.exists,
-    patchSha256: opts.patch.sha256,
-  }
-}
-
-/**
- * Submit a worker's changes as a content-addressed code patch (`props.code`) via two-phase
- * `POST /api/v1/storage/blobs/presign` -> S3 PUT (with retry) -> `POST /api/v1/storage/blobs/commit`,
- * skipping upload on dedup hits (`exists: true`).
- *
- * Always diffs against a verified remote-reachable ancestor commit (`remoteBaseCommit` or resolved
- * via `resolveRemoteBaseAsync`) so stacked hypotheses (`--base <local_CAS_commit>`) never emit a
- * local-only `base_commit` that causes `unknown_commit` on `site-runner`.
- *
- * Falls back cleanly to `commitAndPush` when org storage is disabled (`bucket === null`), when no
- * remote-reachable base commit exists, or when an older server returns HTTP 404/405/501.
- */
-export async function submitCodePatch(opts: {
-  onyx: Partial<Pick<OnyxClient, "presignCasBlobs" | "commitCasBlobs">>
-  repo: string
-  baseCommit: string
-  /** Optional verified remote-reachable base commit (auto-resolved from `baseCommit` if omitted). */
-  remoteBaseCommit?: string
-  baseBranch?: string
-  worktree: string
-  branch: string
-  message: string
-  spaceId?: string
-  job?: string
-  fetch?: typeof fetch
-  putMaxAttempts?: number
-  sleep?: (ms: number) => Promise<unknown>
-  pushFallback?: (worktree: string, branch: string, message: string) => Promise<string> | string
-}): Promise<SubmittedCode> {
-  const commit = await commitLocal(opts.worktree, opts.message)
-
-  const fallback = async (fallbackReason: string): Promise<SubmittedCode> => {
-    const pushed = await (opts.pushFallback ?? commitAndPushAsync)(
-      opts.worktree,
-      opts.branch,
-      opts.message
-    )
-    return { mode: "git", commit: pushed, fallbackReason }
-  }
-
-  const remoteBase: RemoteBaseResolution = opts.remoteBaseCommit
-    ? { commit: opts.remoteBaseCommit, ref: opts.baseBranch, reachable: true }
-    : await resolveRemoteBaseAsync(opts.worktree, opts.baseCommit, opts.baseBranch)
-
-  if (!remoteBase.reachable) {
-    return fallback("no remote-reachable base commit for CAS patch")
-  }
-
-  const patch = await buildCodePatch(opts.worktree, remoteBase.commit, "HEAD")
-  const uploaded = await uploadBuiltPatch({
-    onyx: opts.onyx,
-    repo: opts.repo,
-    baseCommit: remoteBase.commit,
-    baseBranch: remoteBase.ref ?? opts.baseBranch,
-    patch,
-    ...(opts.spaceId ? { spaceId: opts.spaceId } : {}),
-    ...(opts.job ? { job: opts.job } : {}),
-    fetch: opts.fetch,
-    putMaxAttempts: opts.putMaxAttempts,
-    sleep: opts.sleep,
-  })
-  if (!uploaded.ok) return fallback(uploaded.reason)
-
-  return {
-    mode: "cas",
-    commit,
-    code: uploaded.code,
-    uploaded: uploaded.uploaded,
-    ...(uploaded.patchSha256 ? { patchSha256: uploaded.patchSha256 } : {}),
-  }
-}
-
-/**
- * Upload a CAS code patch representing a specific local commit (e.g. a prior local measurement
- * hypothesis's scorer commit) relative to a verified remote-reachable ancestor commit.
- * Returns `null` if CAS storage is unavailable.
- */
-export async function submitCommitPatch(opts: {
-  onyx: Partial<Pick<OnyxClient, "presignCasBlobs" | "commitCasBlobs">>
-  repo: string
-  remoteBaseCommit: string
-  baseBranch?: string
-  worktree: string
-  targetCommit: string
-  spaceId?: string
-  job?: string
-  fetch?: typeof fetch
-  putMaxAttempts?: number
-  sleep?: (ms: number) => Promise<unknown>
-}): Promise<CodePatchRef | null> {
-  const patch = await buildCodePatch(opts.worktree, opts.remoteBaseCommit, opts.targetCommit)
-  const uploaded = await uploadBuiltPatch({
-    onyx: opts.onyx,
-    repo: opts.repo,
-    baseCommit: opts.remoteBaseCommit,
-    baseBranch: opts.baseBranch,
-    patch,
-    ...(opts.spaceId ? { spaceId: opts.spaceId } : {}),
-    ...(opts.job ? { job: opts.job } : {}),
-    fetch: opts.fetch,
-    putMaxAttempts: opts.putMaxAttempts,
-    sleep: opts.sleep,
-  })
-  return uploaded.ok ? uploaded.code : null
 }
 
 /** The paths under `paths` that differ in the worktree from `base`: committed or not, new files too. */

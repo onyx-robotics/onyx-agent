@@ -17,6 +17,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 
 import {
+  enrollmentPath,
   ensureSiteRunnerAsync,
   runSiteRunnerAsync,
   siteStatusAsync,
@@ -68,7 +69,7 @@ export async function ensureSite(
   const check = (st: SiteStatus | null) => {
     if (st?.server && !same(st.server, signIn.url))
       throw new Error(
-        `this machine's site is enrolled with ${st.server}, and this run is on ${signIn.url}: its experiments would never reach it. Run on that app, or move the site (onyx site down, then remove ${join(siteStateDir(), "enrolment.json")})`
+        `this machine's site is enrolled with ${st.server}, and this run is on ${signIn.url}: its experiments would never reach it. Run on that app, or move the site (onyx site down, then remove ${enrollmentPath(siteStateDir())})`
       )
     return slotsOf(st)
   }

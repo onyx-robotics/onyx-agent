@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -92,5 +92,93 @@ describe("research preflight", () => {
     expect(problems({ ...cfg, remote: dir, baseBranch: "dev" }, real, {})[0]).toContain(
       "has no branch dev"
     )
+  })
+
+  test("a remote that can be read but not pushed to stops it, and nothing is left there", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onyx-preflight-push-"))
+    const repo = join(dir, "project.git")
+    const g = (...a: string[]) => spawnSync("git", ["-C", dir, ...a], { encoding: "utf8" })
+    g("init", "-q", "-b", "main", "src")
+    const src = ["-C", "src", "-c", "user.name=t", "-c", "user.email=t@t"]
+    g(...src, "commit", "-q", "--allow-empty", "-m", "x")
+    g("clone", "-q", "--bare", "src", repo)
+    // ssh with a deploy key: read-only, then one that can write
+    const ssh = (write: boolean) => {
+      const path = join(dir, write ? "ssh-write" : "ssh-read")
+      const deny = `case "$*" in *receive-pack*) echo "ERROR: The key you are authenticating with has been marked as read only." >&2; exit 1;; esac\n`
+      writeFileSync(path, `#!/bin/sh\n${write ? "" : deny}for last; do :; done\neval "$last"\n`, {
+        mode: 0o755,
+      })
+      return path
+    }
+    const real =
+      (write: boolean): Exec =>
+      (cmd, args) => {
+        if (cmd !== "git") return { status: 0, stdout: '{"loggedIn": true}' }
+        const p = spawnSync(cmd, args, {
+          encoding: "utf8",
+          env: { ...process.env, GIT_SSH_COMMAND: ssh(write), GIT_SSH_VARIANT: "simple" },
+        })
+        return { status: p.status, stdout: p.stdout + p.stderr }
+      }
+    const remote = `git@example.invalid:${repo}`
+    const refused = problems({ ...cfg, remote }, real(false), {})
+    expect(refused).toHaveLength(1)
+    expect(refused[0]).toContain("can't push to")
+    expect(refused[0]).toContain("marked as read only")
+    expect(problems({ ...cfg, remote }, real(true), {})).toEqual([])
+    expect(spawnSync("git", ["-C", repo, "branch", "--list"], { encoding: "utf8" }).stdout).toBe(
+      "* main\n"
+    )
+  })
+
+  test("the push check goes by the user's git config for that remote, and the remote's hash format", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onyx-preflight-config-"))
+    const write = (name: string, text: string) => {
+      writeFileSync(join(dir, name), text, { mode: 0o755 })
+      return join(dir, name)
+    }
+    // one key for this organization's remotes, and another, read-only, for the rest
+    const run = `for last; do :; done\neval "$last"\n`
+    const readOnly = write(
+      "ssh-other",
+      `#!/bin/sh\ncase "$*" in *receive-pack*) echo "read only" >&2; exit 1;; esac\n${run}`
+    )
+    const own = write("ssh-own", `#!/bin/sh\n${run}`)
+    const include = write("own.gitconfig", `[core]\n\tsshCommand = ${own}\n`)
+    const config = write(
+      "gitconfig",
+      `[core]\n\tsshCommand = ${readOnly}\n[ssh]\n\tvariant = simple\n[includeIf "hasconfig:remote.*.url:git@own.invalid:*/**"]\n\tpath = ${include}\n`
+    )
+    const real: Exec = (cmd, args, env) => {
+      if (cmd !== "git") return { status: 0, stdout: '{"loggedIn": true}' }
+      const p = spawnSync(cmd, args, {
+        encoding: "utf8",
+        cwd: dir,
+        env: { ...process.env, ...env, GIT_CONFIG_GLOBAL: config },
+      })
+      return { status: p.status, stdout: p.stdout + p.stderr }
+    }
+    for (const format of ["sha1", "sha256"]) {
+      const repo = join(dir, `${format}.git`)
+      const g = (...a: string[]) => spawnSync("git", ["-C", dir, ...a], { encoding: "utf8" })
+      g("init", "-q", "-b", "main", `--object-format=${format}`, format)
+      const id = ["-c", "user.name=t", "-c", "user.email=t@t"]
+      g("-C", format, ...id, "commit", "-q", "--allow-empty", "-m", "x")
+      g("clone", "-q", "--bare", format, repo)
+      expect(problems({ ...cfg, remote: `git@own.invalid:${repo}` }, real, {})).toEqual([])
+      expect(problems({ ...cfg, remote: `git@other.invalid:${repo}` }, real, {})).toEqual([
+        expect.stringContaining("read only"),
+      ])
+    }
+  })
+
+  test("a token in the remote's URL isn't shown", () => {
+    const remote = "https://me:s3cret@example.com/you/project.git"
+    for (const status of [2, 128]) {
+      const p = problems({ ...cfg, remote }, machine({ ...SIGNED_IN, "git ls-remote": { status } }))
+      expect(p[0]).toContain("https://example.com/you/project.git")
+      expect(p.join()).not.toContain("s3cret")
+    }
   })
 })
